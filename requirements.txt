@@ -17,7 +17,7 @@ transformers==5.15.0
 kokoro-onnx[gpu]==0.4.9
 
 # Shared ONNX Runtime GPU build (CUDA 12.x, matches driver 580.97 / GTX 1650)
-onnxruntime-gpu==1.20.1
+onnxruntime-gpu==1.20.2
 
 # CUDA/cuDNN runtime DLLs (Windows has no system CUDA Toolkit install here —
 # these pip packages provide the .dlls onnxruntime-gpu needs; gpu_setup.py
