@@ -81,6 +81,55 @@ figures above are therefore CPU figures.
 
 </details>
 
+## Call-agent mode (claim status line)
+
+`cli.py --mode call` turns the pipeline into an insurance claim-status phone line. The caller gives a claim number, the agent reads it back, looks it up, answers, and hands off to a person when it should. Code decides every state change (`call/flow.py`). The LLM only phrases the answer and, as a fallback, proposes a claim number that code then validates. A model response never decides who gets escalated.
+
+```
+.venv\Scripts\python.exe cli.py --mode call            # add --phone, --api-down, --api-latency 3
+.venv\Scripts\python.exe benchmarks\eval_call.py       # 10-scenario eval, live Groq + Kokoro
+.venv\Scripts\python.exe benchmarks\eval_call_corpus.py run   # 200-call corpus (needs ~5 GB free RAM)
+```
+
+### What was measured
+
+200 simulated callers (Kokoro TTS voices, 11 categories), live Groq, wideband audio. Source: `benchmarks/results/2026-11-25-call-corpus-wide.md`.
+
+| group | calls | pass | rate | 95% CI |
+|---|---:|---:|---:|---|
+| all calls | 200 | 164 | 82.0% | 76.1-86.7% |
+| happy | 68 | 59 | 86.8% | 76.7-92.9% |
+| noisy | 34 | 19 | 55.9% | 39.5-71.1% |
+| noisy, babble | 9 | 0 | 0.0% | 0.0-29.9% |
+| noisy, pink or white | 25 | 19 | 76.0% | 56.6-88.5% |
+| asks_for_human | 10 | 10 | 100% | 72.2-100% |
+| slow_api | 10 | 10 | 100% | 72.2-100% |
+
+Response latency (end of caller speech to first agent audio): p50 1515 ms, p95 2782 ms over 774 responses, measured with 600-1600 MB of RAM free, so indicative only. The 10-scenario smoke evals (`2026-11-10` wideband, `2026-11-11` phone-band) passed 10 of 10.
+
+### What failed
+
+36 of 200 calls failed. A script grouped them from the saved traces (counts below add to 36):
+
+- **Unclear "yes" at the read-back (13).** STT turned a short "yes" into empty text or words like "Act." The agent then asked for the claim number again, which is the wrong question, and spent a slot attempt.
+- **STT dropped or garbled digits (8).** The agent refused to guess, which is the intended behaviour.
+- **Babble noise (9, every babble call failed).** Background speech at call start cancelled the greeting and nothing replayed it, so the call hung. Not fixed. The babble was built from this corpus's own TTS clips, so I cannot say how much a real room would do.
+- **Handoff dropped (5).** A caller talking over the "let me get you to a person" line cancelled it, no handoff was written, and the call was recorded as closed.
+- **Flaky API (1).** Two failures in a row on a 30%-failure mock escalated. That is probably correct behaviour against a pass rule that is too strict.
+
+### After the fixes
+
+Two fixes were made after the baseline: the handoff is now written before the line plays, and an unclear reply to the read-back gets one free yes/no re-ask. Both have unit tests (216 pass in `tests/`). Re-running only the 36 failed calls (`2026-11-25-call-corpus-wide-afterfix.md`), 6 now pass and all 5 dropped-handoff calls end as escalated. This is not a new overall pass rate, because the passing calls were not re-run. The corpus cannot show the read-back fix working: the scripted callers do not react to the agent, so the re-asked question gets the next scripted line instead of a "yes".
+
+### Caveats
+
+- Callers are synthetic TTS with no hesitation or accents. This measures the pipeline and call logic, not real-caller performance.
+- Scripted callers do not respond to what the agent says, so some failures are caused by the script.
+- Pass criteria were not written down before the numbers were seen. I am not claiming the agent is good enough for a real line.
+- "Answered" is a weak check: the right claim number plus any status word. There is no detector for the agent reading out another caller's claim.
+- Calls c0116-c0199 were re-run on 2026-11-25 after the first Groq key expired; the first 116 ran on 2026-11-11/12 with the same code.
+- Not tested with a live mic and speakers. Only the harness and mocked tests have run.
+
 ## Setup
 
 1. **Python 3.11 required** - `kokoro-onnx` doesn't support 3.14 yet, and PyTorch

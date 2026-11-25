@@ -1,0 +1,27 @@
+{"type": "call_start", "trace_id": "api_down", "t_ms": 0, "wall": "2026-11-10T12:12:43.389091+00:00", "mode": "call_agent"}
+{"type": "timing", "trace_id": "api_down", "t_ms": 0, "wall": "2026-11-10T12:12:43.391514+00:00", "turn_index": null, "ttfa_ms": 0.0}
+{"type": "turn", "trace_id": "api_down", "t_ms": 7360, "wall": "2026-11-10T12:12:50.749322+00:00", "turn_index": 0, "speaker": "agent", "text": "Thanks for calling claims. I can check the status of a claim for you. What's your claim number?", "t_start_ms": 0, "t_end_ms": 7360, "interrupted": null}
+{"type": "turn", "trace_id": "api_down", "t_ms": 11547, "wall": "2026-11-10T12:12:54.928676+00:00", "turn_index": 1, "speaker": "caller", "text": "I am calling to check on my claim.", "t_start_ms": 8358, "t_end_ms": 10406, "stt_confidence": -0.24290941515876555}
+{"type": "timing", "trace_id": "api_down", "t_ms": 11547, "wall": "2026-11-10T12:12:54.928676+00:00", "turn_index": 1, "stt_ms": 468.99999980814755, "stt_confidence": -0.24290941515876555, "endpoint_ms": 672.0000000204891}
+{"type": "event", "trace_id": "api_down", "t_ms": 12047, "wall": "2026-11-10T12:12:55.429527+00:00", "kind": "reprompt", "key": "reprompt_claim", "attempts": 0}
+{"type": "timing", "trace_id": "api_down", "t_ms": 12047, "wall": "2026-11-10T12:12:55.430684+00:00", "turn_index": null, "ttfa_ms": 0.0, "response_ms": 1640.9999998286366}
+{"type": "turn", "trace_id": "api_down", "t_ms": 17578, "wall": "2026-11-10T12:13:00.958783+00:00", "turn_index": 2, "speaker": "agent", "text": "Sorry, I didn't catch that. Could you say the claim number again?", "t_start_ms": 12047, "t_end_ms": 17578, "interrupted": null}
+{"type": "turn", "trace_id": "api_down", "t_ms": 23391, "wall": "2026-11-10T12:13:06.775312+00:00", "turn_index": 3, "speaker": "caller", "text": "And then we'll go to the clm, 4829173.", "t_start_ms": 18544, "t_end_ms": 22000, "stt_confidence": -0.7447585599384101}
+{"type": "timing", "trace_id": "api_down", "t_ms": 23391, "wall": "2026-11-10T12:13:06.776317+00:00", "turn_index": 3, "stt_ms": 719.0000000409782, "stt_confidence": -0.7447585599384101, "endpoint_ms": 672.0000000204891}
+{"type": "timing", "trace_id": "api_down", "t_ms": 23860, "wall": "2026-11-10T12:13:07.239351+00:00", "turn_index": null, "ttfa_ms": 469.0000000409782, "response_ms": 1860.0000001024455}
+{"type": "turn", "trace_id": "api_down", "t_ms": 30813, "wall": "2026-11-10T12:13:14.202799+00:00", "turn_index": 4, "speaker": "agent", "text": "I heard C L M, four eight two, nine one seven three. Is that right?", "t_start_ms": 23391, "t_end_ms": 30813, "interrupted": null}
+{"type": "turn", "trace_id": "api_down", "t_ms": 33469, "wall": "2026-11-10T12:13:16.858061+00:00", "turn_index": 5, "speaker": "caller", "text": "Yes, that's right.", "t_start_ms": 31761, "t_end_ms": 32625, "stt_confidence": -0.06717746355332793}
+{"type": "timing", "trace_id": "api_down", "t_ms": 33469, "wall": "2026-11-10T12:13:16.858061+00:00", "turn_index": 5, "stt_ms": 172.0000000204891, "stt_confidence": -0.06717746355332793, "endpoint_ms": 672.0000000204891}
+{"type": "event", "trace_id": "api_down", "t_ms": 34469, "wall": "2026-11-10T12:13:17.851636+00:00", "kind": "filler", "after_s": 1.0, "attempt": 0}
+{"type": "timing", "trace_id": "api_down", "t_ms": 34469, "wall": "2026-11-10T12:13:17.852634+00:00", "turn_index": null, "ttfa_ms": 0.0, "response_ms": 1844.0000000409782}
+{"type": "turn", "trace_id": "api_down", "t_ms": 34469, "wall": "2026-11-10T12:13:17.853633+00:00", "turn_index": 6, "speaker": "agent", "text": "One moment while I pull that up.", "t_start_ms": 34469, "t_end_ms": 34469, "filler": true}
+{"type": "event", "trace_id": "api_down", "t_ms": 38485, "wall": "2026-11-10T12:13:21.866215+00:00", "kind": "timeout", "attempt": 0, "after_s": 5.0}
+{"type": "event", "trace_id": "api_down", "t_ms": 38485, "wall": "2026-11-10T12:13:21.867845+00:00", "kind": "retry", "attempt": 1}
+{"type": "turn", "trace_id": "api_down", "t_ms": 42203, "wall": "2026-11-10T12:13:25.583717+00:00", "turn_index": 7, "speaker": "agent", "text": "Still working on it. Thanks for your patience.", "t_start_ms": 38485, "t_end_ms": 42203, "interrupted": null}
+{"type": "event", "trace_id": "api_down", "t_ms": 43219, "wall": "2026-11-10T12:13:26.611486+00:00", "kind": "filler", "after_s": 1.0, "attempt": 1}
+{"type": "event", "trace_id": "api_down", "t_ms": 47219, "wall": "2026-11-10T12:13:30.612716+00:00", "kind": "timeout", "attempt": 1, "after_s": 5.0}
+{"type": "timing", "trace_id": "api_down", "t_ms": 47219, "wall": "2026-11-10T12:13:30.612716+00:00", "turn_index": null, "tool_ms": 13750.0}
+{"type": "event", "trace_id": "api_down", "t_ms": 47235, "wall": "2026-11-10T12:13:30.613858+00:00", "kind": "escalation", "reason": "tool_failure", "flow_state": "ESCALATE"}
+{"type": "turn", "trace_id": "api_down", "t_ms": 53828, "wall": "2026-11-10T12:13:37.221610+00:00", "turn_index": 8, "speaker": "agent", "text": "I'm sorry, our claims system isn't responding. Let me get you to a person.", "t_start_ms": 47235, "t_end_ms": 53828, "interrupted": null}
+{"type": "event", "trace_id": "api_down", "t_ms": 53844, "wall": "2026-11-10T12:13:37.232405+00:00", "kind": "handoff", "reason": "tool_failure", "claim_number": "CLM-4829173", "path": "benchmarks/results/2026-11-10-call-traces/api_down/api_down.json"}
+{"type": "call_end", "trace_id": "api_down", "t_ms": 53844, "wall": "2026-11-10T12:13:37.234415+00:00", "outcome": "escalated", "reason": "tool_failure"}

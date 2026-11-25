@@ -1,0 +1,13 @@
+{
+  "trace_id": "asks_for_human",
+  "created": "2026-11-11T09:09:36.750544+00:00",
+  "claim_number": null,
+  "asked": [
+    "human"
+  ],
+  "reason": "caller_request",
+  "transcript": "benchmarks/results/2026-11-11-call-traces/asks_for_human/asks_for_human.jsonl",
+  "turns": 5,
+  "slot_attempts": 0,
+  "barge_ins": 0
+}
