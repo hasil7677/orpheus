@@ -33,3 +33,13 @@ benchmarks/clips_real/
 
 # Local working notes — never published
 /CLAUDE.md
+
+# Call-agent mode: live-call transcripts and escalation handoffs (real caller speech)
+/calls/
+/handoffs/
+benchmarks/results/_tmp/
+/HANDOFF-call-agent.md
+/HANDOFF-call-corpus.md
+
+# Large-scale call corpus (generated audio + per-call traces)
+/benchmarks/corpus/

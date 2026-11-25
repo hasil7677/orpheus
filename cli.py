@@ -7,6 +7,7 @@ Usage:
     .venv\\Scripts\\python.exe cli.py
 """
 
+import argparse
 import asyncio
 import os
 import threading
@@ -95,6 +96,10 @@ def start_audio_threads(orchestrator: PipelineOrchestrator, config: AppConfig, l
                 speaker.stop_stream()
                 speaker.start_stream()
 
+            # Report the chunk as done (played or cut off) so call mode can
+            # tell when the agent has actually stopped talking.
+            loop.call_soon_threadsafe(orchestrator.chunk_played)
+
     t1 = threading.Thread(target=mic_thread, daemon=True)
     t2 = threading.Thread(target=speaker_thread, daemon=True)
     t1.start()
@@ -109,27 +114,60 @@ def start_audio_threads(orchestrator: PipelineOrchestrator, config: AppConfig, l
     return cleanup
 
 
-async def main():
+async def main(args: argparse.Namespace):
     config = AppConfig()
+    config.audio.phone_mode = args.phone
+    if args.mode == "call":
+        config.call.api_latency_s = args.api_latency
+        config.call.api_failure_rate = args.api_failure_rate
+        config.call.api_down = args.api_down
     orchestrator = PipelineOrchestrator(config)
     loop = asyncio.get_running_loop()
 
     cleanup = start_audio_threads(orchestrator, config, loop)
 
-    print("\nVoice pipeline ready. Speak!")
+    controller = None
+    if args.mode == "call":
+        from call.claims_api import MockClaimsAPI
+        from call.controller import CallController
+        from call.recorder import CallRecorder
+
+        recorder = CallRecorder(config.call.calls_dir, config.call.handoffs_dir)
+        controller = CallController(orchestrator, orchestrator.llm,
+                                    MockClaimsAPI(config.call), recorder, config)
+        print("Preparing call phrases...")
+        await controller.prepare()
+        print(f"\nCall agent ready. Trace {recorder.trace_id} -> {recorder.path}")
+        controller.start()
+    else:
+        print("\nVoice pipeline ready. Speak!")
     print("Press Ctrl+C to stop.\n")
 
+    loop_task = asyncio.create_task(orchestrator.run_loop())
     try:
-        await orchestrator.run_loop()
+        if controller is not None:
+            await controller.done.wait()
+            print("\nCall ended.")
+        else:
+            await loop_task
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:
+        loop_task.cancel()
         cleanup()
         print("\nShutting down...")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Orpheus local voice pipeline")
+    parser.add_argument("--mode", choices=["chat", "call"], default="chat",
+                        help="chat: open-ended assistant (default). call: insurance claim status line.")
+    parser.add_argument("--phone", action="store_true",
+                        help="band-limit mic input to 8 kHz telephone quality")
+    parser.add_argument("--api-latency", type=float, default=0.4, help="call mode: mock claims API latency (s)")
+    parser.add_argument("--api-failure-rate", type=float, default=0.0, help="call mode: mock API failure rate 0-1")
+    parser.add_argument("--api-down", action="store_true", help="call mode: mock API never answers")
     try:
-        asyncio.run(main())
+        asyncio.run(main(parser.parse_args()))
     except KeyboardInterrupt:
         pass

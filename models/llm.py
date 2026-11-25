@@ -89,3 +89,116 @@ class LLMProvider:
         max_messages = self.config.llm_max_history_turns * 2
         if len(conversation_history) > max_messages:
             del conversation_history[: len(conversation_history) - max_messages]
+
+    def _extra_body(self) -> dict:
+        extra_body = {}
+        if "gpt-oss" in self.config.llm_model:
+            # Same reasoning_effort=low rationale as generate_stream: fast
+            # answers matter more than deliberation. Note max_tokens on
+            # gpt-oss also has to cover any reasoning tokens, so don't set it
+            # tighter than a few dozen.
+            extra_body["reasoning_effort"] = "low"
+        return extra_body
+
+    async def complete(
+        self,
+        system: str,
+        user: str,
+        *,
+        max_tokens: int = 64,
+        timeout_s: float = 5.0,
+        json_mode: bool = False,
+    ) -> str:
+        """Stateless, non-streaming one-shot completion (classification / extraction).
+
+        Touches no conversation history. Raises asyncio.TimeoutError after
+        timeout_s, or whatever the Groq SDK raises on an API/network failure.
+
+        Caveat: the blocking SDK call runs in a worker thread, and a thread
+        cannot be interrupted. On timeout (or if the awaiting task is
+        cancelled) the caller gets control back immediately but the thread
+        keeps running in the background until the request ends. We pass the
+        same timeout to the SDK request so that orphaned thread is bounded
+        too (the SDK may retry, so it can outlive timeout_s by a small
+        multiple, never indefinitely).
+        """
+        kwargs = dict(
+            model=self.config.llm_model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            # Low temperature: this is extraction, not conversation.
+            temperature=0.2,
+            max_tokens=max_tokens,
+            extra_body=self._extra_body(),
+            timeout=timeout_s,
+        )
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+
+        def _call() -> str:
+            response = self.client.chat.completions.create(**kwargs)
+            return response.choices[0].message.content or ""
+
+        return await asyncio.wait_for(asyncio.to_thread(_call), timeout=timeout_s)
+
+    async def stream_reply(
+        self, system: str, user: str, *, max_tokens: int | None = None
+    ) -> AsyncGenerator[str, None]:
+        """Stateless streaming reply: one system + one user message, no history.
+
+        Same thread -> queue pump idea as generate_stream (which is left
+        untouched), but with an asyncio.Queue awaited directly, so cancelling
+        the consumer interrupts the wait instead of stranding an executor
+        thread on a blocking queue.get(). On close/cancel the pump thread is
+        told to stop and exits at its next chunk; it cannot be interrupted
+        mid-network-read, so it may linger until the next chunk (or the SDK's
+        own timeout) arrives.
+        """
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue()
+        stop = threading.Event()
+
+        def _post(item):
+            try:
+                loop.call_soon_threadsafe(q.put_nowait, item)
+            except RuntimeError:
+                pass  # event loop already closed (shutdown); nobody is listening
+
+        def _pump():
+            try:
+                stream = self.client.chat.completions.create(
+                    model=self.config.llm_model,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                    stream=True,
+                    temperature=0.7,
+                    max_tokens=max_tokens or self.config.llm_max_tokens,
+                    extra_body=self._extra_body(),
+                )
+                for chunk in stream:
+                    if stop.is_set():
+                        break
+                    token = chunk.choices[0].delta.content
+                    if token:
+                        _post(token)
+            except Exception as exc:
+                _post(exc)
+            finally:
+                _post(_SENTINEL)
+
+        threading.Thread(target=_pump, daemon=True).start()
+
+        try:
+            while True:
+                item = await q.get()
+                if item is _SENTINEL:
+                    break
+                if isinstance(item, Exception):
+                    raise item
+                yield item
+        finally:
+            stop.set()

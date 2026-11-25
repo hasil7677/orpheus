@@ -3,6 +3,7 @@ import re
 import threading
 import time
 from enum import Enum, auto
+from typing import Awaitable, Callable
 
 import numpy as np
 
@@ -46,6 +47,15 @@ class PipelineState(Enum):
     LISTENING = auto()
     THINKING = auto()
     SPEAKING = auto()
+    # Call mode only: a tool call (e.g. the claims lookup) is in flight and
+    # nothing is playing. Unlike THINKING it is barge-in capable, so a caller
+    # who talks during a slow API wait cancels the pending work instead of
+    # being silently ignored. The plain pipeline never enters it.
+    WAITING = auto()
+
+
+# (transcript, stt_ms, stt_confidence) -> None. See PipelineOrchestrator.turn_handler.
+TurnHandler = Callable[[str, float, "float | None"], Awaitable[None]]
 
 
 class PipelineOrchestrator:
@@ -72,6 +82,29 @@ class PipelineOrchestrator:
         # the speaker thread (cli.py) must check this between small writes to
         # actually cut off a chunk that's already mid-playback.
         self.interrupt_speaker = threading.Event()
+
+        # Call-mode extension points. All default to None/unused, in which
+        # case every code path below is identical to the plain pipeline.
+        #   turn_handler: replaces the LLM->TTS stage of _process_utterance.
+        #     It receives the finished transcript (possibly empty - an empty
+        #     transcript is a failed attempt in call mode) and owns state
+        #     transitions while it runs.
+        #   on_barge_in: called synchronously from _handle_barge_in, before
+        #     the in-flight task is cancelled, so the call log can timestamp it.
+        self.turn_handler: TurnHandler | None = None
+        self.on_barge_in: Callable[[PipelineState], None] | None = None
+        # Monotonic time the caller actually stopped talking for the last
+        # finalized utterance (finalize time minus the endpointing silence).
+        self.last_utterance_end_t: float = 0.0
+        self.last_utterance_start_t: float = 0.0
+
+        # Playback accounting. _process_utterance goes IDLE as soon as TTS has
+        # *synthesized* everything, which is well before it has *played*; a
+        # call that hangs up after its closing line needs the real finish time.
+        # The speaker thread reports each chunk via chunk_played().
+        self._playback_pending = 0
+        self._playback_idle = asyncio.Event()
+        self._playback_idle.set()
 
         print("Loading models...")
         self.preprocessor = AudioPreprocessor(config.audio, config.processing)
@@ -162,7 +195,7 @@ class PipelineOrchestrator:
                 else:
                     await self._advance_endpoint_gate()
 
-        elif self.state == PipelineState.SPEAKING:
+        elif self.state in (PipelineState.SPEAKING, PipelineState.WAITING):
             if is_speech:
                 self._handle_barge_in()
                 self.state = PipelineState.LISTENING
@@ -284,6 +317,10 @@ class PipelineOrchestrator:
         with self._stt_lock:
             return self.stt.transcribe(audio)
 
+    def _locked_transcribe_scored(self, audio: np.ndarray):
+        with self._stt_lock:
+            return self.stt.transcribe_scored(audio)
+
     async def _finalize_utterance(self, transcript: str | None = None,
                                   stt_ms: float = 0.0) -> None:
         """Close the utterance and hand it off.
@@ -293,6 +330,9 @@ class PipelineOrchestrator:
         repeated, and `stt_ms` is what that transcription actually cost.
         """
         total_ms = len(self.utterance_buffer) * self.config.audio.chunk_ms
+        now = time.monotonic()
+        self.last_utterance_end_t = now - self.silence_ms / 1000.0
+        self.last_utterance_start_t = now - total_ms / 1000.0
         buffer = self.utterance_buffer
         self.utterance_buffer = []
 
@@ -306,8 +346,28 @@ class PipelineOrchestrator:
             self._process_utterance(audio_data, transcript, stt_ms)
         )
 
+    async def enqueue_audio(self, chunk: np.ndarray) -> None:
+        """Queue a chunk for the speaker thread, tracked for wait_playback_done."""
+        self._playback_pending += 1
+        self._playback_idle.clear()
+        await self.speaker_queue.put(chunk)
+
+    def chunk_played(self) -> None:
+        """A queued chunk finished playing, was cut off, or was dropped.
+
+        Must run on the event loop (the speaker thread uses call_soon_threadsafe).
+        """
+        self._playback_pending = max(0, self._playback_pending - 1)
+        if self._playback_pending == 0:
+            self._playback_idle.set()
+
+    async def wait_playback_done(self) -> None:
+        await self._playback_idle.wait()
+
     def _handle_barge_in(self) -> None:
         print("Barge-in detected — stopping playback.")
+        if self.on_barge_in is not None:
+            self.on_barge_in(self.state)
         self.interrupt_speaker.set()
         if self.current_task and not self.current_task.done():
             self.current_task.cancel()
@@ -316,6 +376,7 @@ class PipelineOrchestrator:
                 self.speaker_queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
+            self.chunk_played()
 
     async def _process_utterance(self, audio: np.ndarray,
                                  transcript: str | None = None,
@@ -324,12 +385,26 @@ class PipelineOrchestrator:
             self.interrupt_speaker.clear()
             t0 = time.monotonic()
 
+            stt_confidence: float | None = None
             if transcript is None:
                 denoised = await asyncio.to_thread(self.denoiser.process, audio)
-                transcript = await asyncio.to_thread(self._locked_transcribe, denoised)
+                if self.turn_handler is not None and hasattr(self.stt, "transcribe_scored"):
+                    scored = await asyncio.to_thread(self._locked_transcribe_scored, denoised)
+                    transcript, stt_confidence = scored.text, scored.mean_logprob
+                else:
+                    transcript = await asyncio.to_thread(self._locked_transcribe, denoised)
                 stt_ms = 1000 * (time.monotonic() - t0)
             t1 = time.monotonic()
             print(f"  [STT {stt_ms:.0f}ms] You said: \"{transcript}\"")
+
+            if self.turn_handler is not None:
+                await self.turn_handler(transcript, stt_ms, stt_confidence)
+                # A handler that finished without choosing a state (or left
+                # one of the busy states behind) must not strand the loop.
+                if self.state in (PipelineState.THINKING, PipelineState.SPEAKING,
+                                  PipelineState.WAITING):
+                    self.state = PipelineState.IDLE
+                return
 
             if not transcript.strip():
                 self.state = PipelineState.IDLE
@@ -360,7 +435,7 @@ class PipelineOrchestrator:
                     print(f"  [TTS TTFA {1000 * (t3 - t_llm_start):.0f}ms]")
                     self.state = PipelineState.SPEAKING
                 polished = self.tts_postprocessor.process(audio_chunk)
-                await self.speaker_queue.put(polished)
+                await self.enqueue_audio(polished)
 
             self.state = PipelineState.IDLE
 
@@ -371,7 +446,8 @@ class PipelineOrchestrator:
             # reset to IDLE if that hasn't happened — otherwise this clobbers
             # the just-entered LISTENING state and silently drops the start
             # of whatever the user said right after interrupting.
-            if self.state in (PipelineState.THINKING, PipelineState.SPEAKING):
+            if self.state in (PipelineState.THINKING, PipelineState.SPEAKING,
+                              PipelineState.WAITING):
                 self.state = PipelineState.IDLE
             raise
         except Exception as exc:

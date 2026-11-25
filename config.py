@@ -8,6 +8,7 @@ class AudioConfig(BaseModel):
     tts_sample_rate: int = Field(default=24000, description="Output sample rate from Kokoro")
     chunk_ms: int = Field(default=32, description="Buffer size in milliseconds (Silero VAD needs 32ms)")
     channels: int = Field(default=1, description="Mono audio required")
+    phone_mode: bool = Field(default=False, description="Band-limit mic input to 8 kHz telephone quality")
 
     @property
     def chunk_samples(self) -> int:
@@ -112,8 +113,38 @@ class AudioProcessingConfig(BaseModel):
     )
 
 
+class CallConfig(BaseModel):
+    """Call-agent mode (insurance claim status line). Unused by the plain pipeline."""
+
+    claim_pattern: str = Field(default=r"^CLM-\d{7}$", description="Canonical claim number format")
+    max_slot_attempts: int = Field(default=2, description="Failed claim-number attempts before escalating")
+    max_barge_ins: int = Field(default=3, description="Barge-ins per call before escalating")
+    stt_confidence_floor: float = Field(
+        default=-1.0,
+        description=(
+            "Mean token log-prob below which a transcript counts as low confidence. "
+            "Placeholder, tuned on a handful of eval clips - not calibrated."
+        ),
+    )
+
+    filler_after_s: float = Field(default=1.0, description="Play a filler phrase if the API hasn't answered by then")
+    api_timeout_s: float = Field(default=5.0, description="Per-attempt claims API timeout")
+    api_retries: int = Field(default=1, description="Retries after a timeout/failure before apologising and escalating")
+
+    # Mock claims API
+    api_latency_s: float = Field(default=0.4, description="Mock API mean latency")
+    api_latency_jitter_s: float = Field(default=0.2)
+    api_failure_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    api_down: bool = Field(default=False, description="Mock API never answers")
+    api_seed: int = Field(default=0)
+
+    calls_dir: str = Field(default="calls", description="Per-call JSONL transcripts (git-ignored)")
+    handoffs_dir: str = Field(default="handoffs", description="Escalation handoff JSON (git-ignored)")
+
+
 class AppConfig(BaseModel):
     audio: AudioConfig = AudioConfig()
     vad: VADConfig = VADConfig()
     models: ModelConfig = ModelConfig()
     processing: AudioProcessingConfig = AudioProcessingConfig()
+    call: CallConfig = CallConfig()
