@@ -2,7 +2,7 @@
 
 A real-time, voice-to-voice AI pipeline - speak to it, it talks back. About **2 seconds** from the moment you stop talking to the moment it starts, on a 4GB GTX 1650; see [Latency](#latency) for the per-stage breakdown.
 
-Runs speech detection, transcription, and voice synthesis entirely on your own GPU (tested on a 4GB GTX 1650), with the LLM ("brain") outsourced to [Groq's](https://console.groq.com) free API - a 4GB card can't run a usable local LLM alongside STT+TTS, so this hybrid gets you privacy + low latency on the ear/voice while keeping response quality high.
+Runs speech detection, transcription, and voice synthesis locally (voice synthesis on the GPU, speech detection and transcription on the CPU; tested on a 4GB GTX 1650), with the LLM ("brain") outsourced to [Groq's](https://console.groq.com) free API - a 4GB card can't run a usable local LLM alongside STT+TTS, so this hybrid gets you privacy + low latency on the ear/voice while keeping response quality high.
 
 ## Demo
 
@@ -15,7 +15,7 @@ Runs speech detection, transcription, and voice synthesis entirely on your own G
 | Stage | Model | Where it runs |
 |---|---|---|
 | Voice activity detection | [Silero VAD](https://github.com/snakers4/silero-vad) | CPU |
-| Speech-to-text | [Moonshine](https://github.com/moonshine-ai/moonshine) (ONNX) | GPU |
+| Speech-to-text | [Moonshine](https://github.com/moonshine-ai/moonshine) (ONNX) | CPU (the `moonshine_onnx` package builds its sessions without a GPU provider) |
 | LLM | Groq-hosted (`openai/gpt-oss-20b`) | Cloud |
 | Text-to-speech | [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) (82M, ONNX) | GPU |
 
@@ -105,7 +105,7 @@ figures above are therefore CPU figures.
 | asks_for_human | 10 | 10 | 100% | 72.2-100% |
 | slow_api | 10 | 10 | 100% | 72.2-100% |
 
-Response latency (end of caller speech to first agent audio): p50 1515 ms, p95 2782 ms over 774 responses, measured with 600-1600 MB of RAM free, so indicative only. The 10-scenario smoke evals (`2026-11-10` wideband, `2026-11-11` phone-band) passed 10 of 10.
+Response latency (end of caller speech to first agent audio): p50 1515 ms, p95 2782 ms over 774 responses, measured under memory pressure, so indicative only. The 10-scenario smoke evals (`2026-11-10` wideband, `2026-11-11` phone-band) all got the expected outcome: 7 completed, 3 escalated as designed. The corpus run had 0 harness errors in 200 calls.
 
 ### What failed
 
@@ -123,11 +123,12 @@ Two fixes were made after the baseline: the handoff is now written before the li
 
 ### Caveats
 
-- Callers are synthetic TTS with no hesitation or accents. This measures the pipeline and call logic, not real-caller performance.
+- Callers are synthetic TTS (American and British Kokoro voices) with no hesitation. This measures the pipeline and call logic, not real-caller performance.
 - Scripted callers do not respond to what the agent says, so some failures are caused by the script.
 - Pass criteria were not written down before the numbers were seen. I am not claiming the agent is good enough for a real line.
 - "Answered" is a weak check: the right claim number plus any status word. There is no detector for the agent reading out another caller's claim.
-- Calls c0116-c0199 were re-run on 2026-11-25 after the first Groq key expired; the first 116 ran on 2026-11-11/12 with the same code.
+- Calls c0000-c0115 ran on 2026-11-11/12; c0116-c0199 were re-run on 2026-11-25 after the first Groq key expired.
+- Proof labels: `LIVE_VERIFIED` - 200 simulated calls on live Groq and Kokoro. `SANDBOX_VERIFIED` - 216 unit tests with fake providers. `UNTESTED` - live mic and speakers, real callers, any fix for the babble-noise failures.
 - Not tested with a live mic and speakers. Only the harness and mocked tests have run.
 
 ## Setup
@@ -221,6 +222,11 @@ device.
   conversation doesn't grow the request payload unboundedly.
 - If `kokoro-onnx` errors on phonemization, install `espeak-ng` and make
   sure it's on `PATH`.
+
+## Corrections
+
+- **2026-11-27:** the Stack table and the opening paragraph used to say speech-to-text and speech detection ran on the GPU. Moonshine runs on the CPU (see Measurement conditions above) and Silero VAD runs on the CPU. Only voice synthesis (Kokoro) is on the GPU. The Latency numbers were already CPU figures and did not change.
+- **2026-11-27:** the call-agent section's first draft said callers had "no accents" and that the first 116 calls ran "with the same code". Both were unsupported: the voices include British accents, and the earlier code state was not recorded. Both claims were removed.
 
 ## License
 

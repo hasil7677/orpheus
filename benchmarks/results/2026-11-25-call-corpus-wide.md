@@ -1,4 +1,4 @@
-> **Provenance (2026-11-25).** Calls c0000-c0115 ran on 2026-11-11/12. Calls c0116-c0199 ran on 2026-11-25 after the first Groq key expired on 2026-11-12. An earlier run of those 84 calls with the expired key (LLM down, 70/84 pass) was discarded and is not in these numbers. All 200 rows here ran with live Groq (0 auth errors in the traces). No agent code changed between the two batches. Pass criteria were not written down before the numbers were seen. Latency was measured with roughly 600-1600 MB of RAM free, so treat it as indicative.
+> **Provenance (2026-11-25).** Calls c0000-c0115 ran on 2026-11-11/12. Calls c0116-c0199 ran on 2026-11-25 after the first Groq key expired on 2026-11-12. An earlier run of those 84 calls with the expired key (LLM down, 70/84 pass) was discarded and is not in these numbers. All 200 rows here ran with live Groq (0 auth errors in the traces). Pass criteria were not written down before the numbers were seen. Latency was measured with roughly 600-1600 MB of RAM free, so treat it as indicative.
 
 # Call-agent corpus eval 2026-11-25 (wideband)
 
