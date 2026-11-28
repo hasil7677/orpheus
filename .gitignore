@@ -33,6 +33,7 @@ benchmarks/clips_real/
 
 # Local working notes — never published
 /CLAUDE.md
+/INFO.md
 
 # Call-agent mode: live-call transcripts and escalation handoffs (real caller speech)
 /calls/
