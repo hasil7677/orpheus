@@ -10,6 +10,7 @@ Usage:
 import argparse
 import asyncio
 import os
+import sys
 import threading
 
 import numpy as np
@@ -114,7 +115,28 @@ def start_audio_threads(orchestrator: PipelineOrchestrator, config: AppConfig, l
     return cleanup
 
 
+def run_note(transcript_path: str | None) -> None:
+    """Print a four-field note from a transcript file. No microphone."""
+    if transcript_path is None:
+        print("usage: cli.py --mode note --transcript PATH", file=sys.stderr)
+        raise SystemExit(2)
+    from note.field_note import build_note, propose_labeled_lines
+
+    with open(transcript_path, encoding="utf-8") as handle:
+        text = handle.read()
+    proposals = propose_labeled_lines(text)
+    for field in build_note(text, proposals):
+        if field.value is None:
+            print(f"{field.name} UNKNOWN")
+        else:
+            print(f"{field.name} {field.value} [{field.span}]")
+
+
 async def main(args: argparse.Namespace):
+    if args.mode == "note":
+        run_note(args.transcript)
+        return
+
     config = AppConfig()
     config.audio.phone_mode = args.phone
     if args.mode == "call":
@@ -160,8 +182,10 @@ async def main(args: argparse.Namespace):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Orpheus local voice pipeline")
-    parser.add_argument("--mode", choices=["chat", "call"], default="chat",
-                        help="chat: open-ended assistant (default). call: insurance claim status line.")
+    parser.add_argument("--mode", choices=["chat", "call", "note"], default="chat",
+                        help="chat: open-ended assistant (default). call: insurance claim status line. note: field note from a transcript file.")
+    parser.add_argument("--transcript", default=None,
+                        help="note mode: path to a utf-8 transcript")
     parser.add_argument("--phone", action="store_true",
                         help="band-limit mic input to 8 kHz telephone quality")
     parser.add_argument("--api-latency", type=float, default=0.4, help="call mode: mock claims API latency (s)")
