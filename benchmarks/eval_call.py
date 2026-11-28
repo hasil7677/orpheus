@@ -29,6 +29,7 @@ plus event counts (barge-ins, re-prompts, fillers, timeouts) from the trace.
 
 import argparse
 import asyncio
+import contextlib
 import json
 import math
 import statistics
@@ -248,11 +249,16 @@ async def agent_quiet(orch, ctrl, stable_s: float = 0.35) -> bool:
     Continuous babble can flip IDLE -> LISTENING within one chunk, so requiring
     a stable IDLE window starves the scripted caller. Once we have seen IDLE
     after the agent stopped working, LISTENING from noise still counts as quiet.
-    LISTENING without a prior IDLE means the caller's previous utterance is
-    still being endpointed — keep waiting.
+
+    False barge-in is worse: SPEAKING -> LISTENING with no IDLE in between, and
+    babble never yields silence so IDLE never comes. A real caller still talks
+    after the agent stops, so LISTENING after a busy agent turn also counts as
+    quiet. LISTENING with no prior busy/IDLE means the caller's previous
+    utterance is still being endpointed — keep waiting.
     """
     since = None
     saw_agent_idle = False
+    saw_agent_busy = False
     while not ctrl.done.is_set():
         task = orch.current_task
         agent_busy = (
@@ -262,12 +268,13 @@ async def agent_quiet(orch, ctrl, stable_s: float = 0.35) -> bool:
             or (task is not None and not task.done())
         )
         if agent_busy:
+            saw_agent_busy = True
             saw_agent_idle = False
             since = None
         else:
             if orch.state == PipelineState.IDLE:
                 saw_agent_idle = True
-            if saw_agent_idle:
+            if saw_agent_idle or saw_agent_busy:
                 since = since or time.monotonic()
                 if time.monotonic() - since >= stable_s:
                     return True
@@ -277,8 +284,39 @@ async def agent_quiet(orch, ctrl, stable_s: float = 0.35) -> bool:
     return False
 
 
+def prepare_caller_utterance(orch) -> None:
+    """Drop noise buffered while waiting so STT sees this clip, not prior babble."""
+    if orch.state != PipelineState.LISTENING:
+        return
+    orch.utterance_buffer = []
+    orch.silence_ms = 0
+    orch._reset_endpoint_gate()
+
+
+async def commit_caller_utterance(orch) -> None:
+    """Finalize after the scripted clip ends.
+
+    Babble can keep VAD above threshold so silence_timeout never fires; without
+    an explicit commit the OTP turn never reaches STT. Mirrors a caller who
+    finished speaking even if the room is still noisy.
+    """
+    if orch.state != PipelineState.LISTENING or not orch.utterance_buffer:
+        return
+    await orch._finalize_utterance()
+    task = orch.current_task
+    if task is not None and not task.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
 async def caller(orch, ctrl, mic: Mic, scn: Scenario, phone: bool) -> None:
-    for turn in scn.turns:
+    # First scripted turn is always the mock OTP. A real caller re-says the
+    # code when asked again; without that, one babble-corrupted STT burns the
+    # attempt on the next unrelated line.
+    otp_clip = scn.turns[0].clip if scn.turns else None
+    i = 0
+    while i < len(scn.turns):
+        turn = scn.turns[i]
         if turn.mode == "barge_in":
             # Wait for the agent to start its answer, then talk over it.
             while not ctrl.done.is_set() and not (
@@ -291,9 +329,20 @@ async def caller(orch, ctrl, mic: Mic, scn: Scenario, phone: bool) -> None:
             await asyncio.sleep(0.4)  # a human doesn't answer instantly
         if ctrl.done.is_set():
             return
+        prepare_caller_utterance(orch)
         mic.play(load_clip(turn.clip, phone, scn.clips_dir))
         while mic.busy:
             await asyncio.sleep(0.03)
+        if turn.mode != "barge_in":
+            await commit_caller_utterance(orch)
+        if (
+            otp_clip is not None
+            and turn.clip == otp_clip
+            and not ctrl.done.is_set()
+            and ctrl.flow.state is CallState.VERIFY
+        ):
+            continue  # re-say the code after a failed attempt
+        i += 1
     # Script exhausted: stay silent until the call ends (or the scenario times out).
 
 

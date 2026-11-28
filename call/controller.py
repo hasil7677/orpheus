@@ -161,23 +161,26 @@ class CallController:
 
     def _on_barge_in(self, state: PipelineState) -> None:
         self.rec.event("barge_in", during=state.name, flow_state=self.flow.state.name)
+        # Opener false-barges from room noise are handled by greeting replay +
+        # no_input. Counting them toward max_barge_ins burns the mid-call budget
+        # before the caller has said anything (babble often hits the cap on the
+        # greeting alone).
+        if self._awaiting_caller:
+            if (
+                self._greeting_replays < 1
+                and state is PipelineState.SPEAKING
+            ):
+                # call_soon runs after _handle_barge_in cancels the current task,
+                # so the replay is not the task being cancelled.
+                self._greeting_replays += 1
+                self.rec.event("greeting_replay", phrase=self._opening_phrase)
+                asyncio.get_running_loop().call_soon(self._schedule_greeting_replay)
+            return
         action = self.flow.on_barge_in()
         if action is not None:
             # Can't await in the audio loop. Stash it; the caller's interrupting
             # utterance still gets finalized and handle_turn picks this up first.
             self._pending_escalation = action
-            return
-        # The opener was cut off before anyone spoke. Replay it once.
-        # call_soon runs after _handle_barge_in cancels the current task,
-        # so the replay is not the task being cancelled.
-        if (
-            self._awaiting_caller
-            and self._greeting_replays < 1
-            and state is PipelineState.SPEAKING
-        ):
-            self._greeting_replays += 1
-            self.rec.event("greeting_replay", phrase=self._opening_phrase)
-            asyncio.get_running_loop().call_soon(self._schedule_greeting_replay)
 
     def _schedule_greeting_replay(self) -> None:
         if self._ended or not self._awaiting_caller:

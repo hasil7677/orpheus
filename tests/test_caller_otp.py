@@ -51,3 +51,42 @@ def test_otp_phrase_moves_verify_to_collect():
     assert action.phrase_key == "greet"
     assert flow.state is CallState.COLLECT
     assert flow.verified_caller_id == cfg.caller_id
+
+
+def test_repeated_otp_digits_under_babble_still_match():
+    """Moonshine often repeats the code under babble; that must still verify."""
+    cfg = CallConfig()
+    flow = CallFlow(cfg)
+    flow.start()
+    action = flow.on_utterance((speak_otp(cfg.otp_code) + " ") * 8, None, None)
+    assert action.phrase_key == "greet"
+    assert flow.state is CallState.COLLECT
+
+
+def test_long_digit_run_of_zeros_matches_mock_otp():
+    cfg = CallConfig()
+    flow = CallFlow(cfg)
+    flow.start()
+    action = flow.on_utterance("0" * 80, None, None)
+    assert action.phrase_key == "greet"
+    assert flow.verified_caller_id == cfg.caller_id
+
+
+def test_wrong_repeated_otp_still_fails():
+    cfg = CallConfig(otp_code="123456")
+    flow = CallFlow(cfg)
+    flow.start()
+    action = flow.on_utterance((speak_otp("999999") + " ") * 4, None, None)
+    assert action.phrase_key == "reprompt_otp"
+    assert flow.verified_caller_id is None
+
+
+def test_failed_otp_keeps_verify_for_caller_retry():
+    """Harness re-says the OTP while VERIFY stays open (otp_max_attempts)."""
+    cfg = CallConfig()
+    flow = CallFlow(cfg)
+    flow.start()
+    assert flow.on_utterance("um hello", None, None).phrase_key == "reprompt_otp"
+    assert flow.state is CallState.VERIFY
+    assert flow.on_utterance(speak_otp(cfg.otp_code), None, None).phrase_key == "greet"
+    assert flow.state is CallState.COLLECT

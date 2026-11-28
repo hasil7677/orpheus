@@ -8,7 +8,11 @@ Pins:
   * sustained speech at/above min_barge_in_ms still barges in mid-answer
   * min_barge_in_ms=0 restores single-chunk barge-in
   * agent_quiet tolerates IDLE->LISTENING babble after the agent finishes
+  * agent_quiet allows LISTENING after a busy agent turn (false barge-in)
   * agent_quiet still waits while a caller utterance is being endpointed
+  * max_listen_ms discards unbroken LISTENING back to IDLE (continuous babble)
+  * prepare/commit_caller_utterance clear noise and finalize under babble
+  * OTP turn is retried while VERIFY is still open after a failed attempt
 """
 
 from __future__ import annotations
@@ -28,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "benchmarks"))
 
 from config import AppConfig
 from core.orchestrator import PipelineOrchestrator, PipelineState
-from eval_call import agent_quiet
+from eval_call import agent_quiet, commit_caller_utterance, prepare_caller_utterance
 
 
 class FakeVAD:
@@ -181,8 +185,28 @@ async def test_agent_quiet_allows_listening_after_idle():
 
 
 @pytest.mark.asyncio
+async def test_agent_quiet_allows_listening_after_barge_in():
+    """SPEAKING -> LISTENING with no IDLE (false barge-in) must not starve the caller."""
+    orch = SimpleNamespace(
+        state=PipelineState.SPEAKING,
+        _playback_pending=0,
+        current_task=None,
+    )
+    ctrl = SimpleNamespace(done=asyncio.Event())
+
+    async def barge_to_listening():
+        await asyncio.sleep(0.05)
+        orch.state = PipelineState.LISTENING
+
+    flip = asyncio.create_task(barge_to_listening())
+    ok = await asyncio.wait_for(agent_quiet(orch, ctrl, stable_s=0.15), timeout=1.0)
+    await flip
+    assert ok is True
+
+
+@pytest.mark.asyncio
 async def test_agent_quiet_waits_while_endpointing_caller():
-    """LISTENING without a prior IDLE means the prior caller turn is unfinished."""
+    """LISTENING without a prior IDLE/busy means the prior caller turn is unfinished."""
     orch = SimpleNamespace(
         state=PipelineState.LISTENING,
         _playback_pending=0,
@@ -200,3 +224,46 @@ async def test_agent_quiet_waits_while_endpointing_caller():
     await fin
     assert ok is False
     assert time.monotonic() - t0 >= 0.15
+
+
+@pytest.mark.asyncio
+async def test_max_listen_discards_unbroken_speech_to_idle():
+    """Continuous speech with no silence must not leave LISTENING forever."""
+    config = AppConfig()
+    config.vad.max_listen_ms = 320  # 10 chunks
+
+    async def body(orch, barged):
+        orch.state = PipelineState.LISTENING
+        orch.utterance_buffer = []
+        orch.stt.transcript = "six two four"
+        await feed(orch, config.vad.max_listen_ms, speech=True)
+        assert orch.state == PipelineState.IDLE
+        assert orch.utterance_buffer == []
+        assert orch.stt.calls == 0  # discarded, not STT'd
+
+    await _run(config, body)
+
+
+@pytest.mark.asyncio
+async def test_prepare_and_commit_caller_utterance_under_babble():
+    """Eval harness clears babble then force-finalizes after the scripted clip."""
+    config = AppConfig()
+
+    async def body(orch, barged):
+        orch.state = PipelineState.LISTENING
+        orch.utterance_buffer = [SILENT_CHUNK, SILENT_CHUNK]
+        orch.stt.transcript = "one two three four five six"
+        prepare_caller_utterance(orch)
+        assert orch.utterance_buffer == []
+        assert orch.state == PipelineState.LISTENING
+
+        # Simulate the clip: speech chunks refill the buffer.
+        await feed(orch, 256, speech=True)
+        assert len(orch.utterance_buffer) > 0
+        await commit_caller_utterance(orch)
+        # commit awaits the turn task; FakeLLM/TTS finish in IDLE.
+        assert orch.state == PipelineState.IDLE
+        assert orch.stt.calls == 1
+        assert orch.stt.transcript == "one two three four five six"
+
+    await _run(config, body)

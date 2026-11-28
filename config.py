@@ -29,6 +29,17 @@ class VADConfig(BaseModel):
             "still letting a real caller talk over the agent."
         ),
     )
+    max_listen_ms: int = Field(
+        default=8000,
+        ge=0,
+        description=(
+            "Hard cap on a single LISTENING buffer. Continuous babble can keep "
+            "VAD above threshold indefinitely, so silence_timeout_ms never fires "
+            "and the pipeline would stay LISTENING forever after a false barge-in. "
+            "At this cap the buffer is discarded and state returns to IDLE (no STT) "
+            "so noise cannot burn OTP attempts. 0 disables the cap."
+        ),
+    )
 
     endpoint_mode: Literal["fixed", "punctuation", "turn_detector"] = Field(
         default="fixed",

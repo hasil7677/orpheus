@@ -425,6 +425,7 @@ async def test_false_barge_in_replays_the_opening_line_once(tmp_path):
         orch._handle_barge_in()
         await asyncio.sleep(0)
         assert ctrl._greeting_replays == 1
+        assert ctrl.flow.barge_ins == 0  # opener noise must not burn the budget
         task = orch.current_task
         assert task is not None and not task.done()
         await task
@@ -432,9 +433,28 @@ async def test_false_barge_in_replays_the_opening_line_once(tmp_path):
         orch._handle_barge_in()
         await asyncio.sleep(0)
         assert ctrl._greeting_replays == 1
+        assert ctrl.flow.barge_ins == 0
 
     records = await with_call(tmp_path, body, verify=False, no_input_timeout_s=30)
     assert len(kinds(records, "greeting_replay")) == 1
+
+
+async def test_opener_barges_do_not_escalate_before_caller_speaks(tmp_path):
+    """Babble often false-barges the greeting twice; that alone must not escalate."""
+    async def body(orch, ctrl, api, rec):
+        for _ in range(5):
+            orch.state = PipelineState.SPEAKING
+            orch._handle_barge_in()
+            await asyncio.sleep(0)
+        assert ctrl.flow.barge_ins == 0
+        assert not ctrl.done.is_set()
+        assert ctrl.flow.state.name == "VERIFY"
+
+    records = await with_call(tmp_path, body, verify=False, no_input_timeout_s=30,
+                              max_barge_ins=3)
+    assert len(kinds(records, "barge_in")) == 5
+    assert not any(r.get("reason") == "repeated_barge_ins"
+                   for r in records if r["type"] == "call_end")
 
 
 async def test_no_caller_turn_records_no_input(tmp_path):

@@ -185,6 +185,22 @@ class PipelineOrchestrator:
 
         elif self.state == PipelineState.LISTENING:
             self.utterance_buffer.append(chunk)
+            # Continuous voiced noise (babble) never accrues silence_timeout, so
+            # without a cap a false barge-in leaves the pipeline LISTENING
+            # forever and the caller never gets a turn. Discard at the cap
+            # (do not STT): force-finalizing pure babble burns OTP attempts on
+            # hallucinated digits. Eval harness commit_caller_utterance still
+            # finalizes after a real scripted clip.
+            cap = self.config.vad.max_listen_ms
+            if cap > 0:
+                total_ms = len(self.utterance_buffer) * self.config.audio.chunk_ms
+                if total_ms >= cap:
+                    print(f"  [LISTEN cap {total_ms}ms] discarding unbroken speech")
+                    self.utterance_buffer = []
+                    self.silence_ms = 0
+                    self._reset_endpoint_gate()
+                    self.state = PipelineState.IDLE
+                    return
             if is_speech:
                 # Rolling reset: one voiced chunk puts the whole endpointing
                 # decision back to zero, so breaths and filler never
