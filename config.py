@@ -152,12 +152,18 @@ class CallConfig(BaseModel):
     api_down: bool = Field(default=False, description="Mock API never answers")
     api_seed: int = Field(default=0)
 
-    # Mock identity. The code is not sent anywhere. It is the stand-in for an
-    # OTP until a real provider exists. caller_id is who a matching code
-    # authenticates. Authorization still checks that id against the claim owner.
-    otp_code: str = Field(default="000000", description="Mock OTP. Not delivered to a phone.")
+    # Mock code only - not sent to a phone, not real identity verification.
+    # Stand-in until a real OTP provider exists. caller_id is who a matching
+    # mock code maps to; authorization still checks that id against the claim owner.
+    otp_code: str = Field(
+        default="000000",
+        description="Mock OTP code (000000). Not delivered to a phone; not real identity verification.",
+    )
     otp_max_attempts: int = Field(default=2, description="Wrong or empty codes before escalation")
-    caller_id: str = Field(default="user-1", description="Identity a matching mock OTP authenticates")
+    caller_id: str = Field(
+        default="user-1",
+        description="Caller id a matching mock OTP maps to (mock only, not real identity verification)",
+    )
 
     calls_dir: str = Field(default="calls", description="Per-call JSONL transcripts (git-ignored)")
     handoffs_dir: str = Field(default="handoffs", description="Escalation handoff JSON (git-ignored)")

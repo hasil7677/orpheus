@@ -68,7 +68,7 @@ class _LogitTap:
 
 
 class SpeechToTextProvider:
-    """Moonshine ONNX wrapper. Uses onnxruntime's CUDA execution provider when available."""
+    """Moonshine ONNX wrapper. Runs on CPU: moonshine_onnx builds sessions with no GPU provider."""
 
     def __init__(self, config: ModelConfig):
         self.model = MoonshineOnnxModel(model_name=config.stt_model)

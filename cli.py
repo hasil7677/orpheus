@@ -1,7 +1,7 @@
 """
 cli.py — Local hybrid voice pipeline entrypoint.
 
-Stack: Silero VAD (CPU) -> Moonshine STT (GPU) -> Groq LLM (cloud) -> Kokoro TTS (GPU)
+Stack: Silero VAD (CPU) -> Moonshine STT (CPU) -> Groq LLM (cloud) -> Kokoro TTS (GPU)
 
 Usage:
     .venv\\Scripts\\python.exe cli.py

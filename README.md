@@ -83,7 +83,7 @@ figures above are therefore CPU figures.
 
 ## Call-agent mode (claim status line)
 
-`cli.py --mode call` turns the pipeline into an insurance claim-status phone line. The caller says a mock 6-digit code (`000000`, not sent to a phone), then a claim number. The agent reads the number back, and looks it up only if that authenticated caller owns the claim. A claim owned by someone else escalates with no status in the spoken line and no API call. Code decides every state change (`call/flow.py`). The LLM only phrases the answer and, as a fallback, proposes a claim number that code then validates. A model response never decides who gets escalated or who may hear a claim.
+`cli.py --mode call` turns the pipeline into an insurance claim-status phone line. The caller says a mock 6-digit code (`000000`, not sent to a phone - not real identity verification), then a claim number. The agent reads the number back, and looks it up only if that mock code matched and that caller owns the claim. A claim owned by someone else escalates with no status in the spoken line and no API call. Code decides every state change (`call/flow.py`). The LLM only phrases the answer and, as a fallback, proposes a claim number that code then validates. A model response never decides who gets escalated or who may hear a claim.
 
 ```
 .venv\Scripts\python.exe cli.py --mode call            # add --phone, --api-down, --api-latency 3
@@ -147,9 +147,15 @@ Applied to the saved 36 failures (`benchmarks/results/2026-11-28-failure-labels.
 
 0 disagreements with the stored pass flag. 23 of the 36 never had a caller turn that validated to the scripted claim. This is a reconstruction. The rules were written on 2026-11-28, after the calls. It does not replace 164/200.
 
-Dated correction, 2026-11-28: `pytest tests` counted 242 passed that morning, then 247 after the mock-OTP and owner check, then 249 after the greeting replay (14.30s, `.venv\Scripts\python.exe -m pytest tests -q`). The 216 figure above is the 2026-11-25 count and stays there.
+Dated correction, 2026-11-28: `pytest tests` counted 242 passed that morning, then 247 after the mock-OTP and owner check, then 249 after the greeting replay (14.30s, `.venv\Scripts\python.exe -m pytest tests -q`), then 277 passed (16.19s) after the authorize-gate safety tests, disclosure metric, harness OTP turn, and sustained barge-in. The 216 figure above is the 2026-11-25 count and stays there.
 
 Dated correction, 2026-11-28 evening IST: a barge-in during the opening line, before any caller turn, replays that line once. If no caller turn arrives, `CallConfig.no_input_timeout_s` (default 20) records event `no_input` and ends the call as `timeout` / `no_input`. Re-ran only the 9 babble calls (`--tag greeting-replay`) at 6:01-6:04 PM IST. All 9 failed the task and ended `timeout` / `no_input` at about 20s, each with one `greeting_replay` and no caller turn. Baseline `c0062_noisy` had ended at 120s with no reason. 0/9 and 164/200 stay. The corpus scripts do not say the mock OTP, and the replay is barged in too, so this is a hang check, not a new pass rate.
+
+Dated note, 2026-11-28: scripted evals now speak the mock OTP (`000000`) first. New corpus audio goes under `benchmarks/corpus-otp/`. The OTP corpus has not been generated. The saved 164/200 numbers are pre-gate and not comparable to a post-OTP run.
+
+Dated note, 2026-11-28: the corpus report prints a disclosure metric line. On the saved pre-gate corpus that count is 137 (`benchmarks/results/2026-11-28-call-corpus-wide.md`), expected because those calls had no OTP.
+
+Dated note, 2026-11-28: barge-in now requires sustained speech (`vad.min_barge_in_ms=320`) instead of a single voiced chunk. `UNTESTED` live. The greeting-replay babble result 0/9 stays as history.
 
 ## Field note
 
