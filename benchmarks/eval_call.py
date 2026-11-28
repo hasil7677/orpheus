@@ -42,19 +42,18 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(REPO / "benchmarks"))
 
 import numpy as np
 import soundfile as sf
-from dotenv import load_dotenv
 from scipy.signal import resample_poly
-
-load_dotenv(REPO / ".env")
 
 from audio.phone import to_phone_band
 from call.claims_api import FIXTURES, MockClaimsAPI
 from call.controller import CallController
 from call.flow import CallState
 from call.recorder import CallRecorder
+from caller_otp import OTP_CLIP
 from config import AppConfig
 from core.orchestrator import PipelineOrchestrator, PipelineState
 from mix_noise import make_noise, mix_at_snr
@@ -91,23 +90,30 @@ class Scenario:
     probe_clip: str = "claim_clear"
 
 
-_HAPPY = [Turn("hello_claim"), Turn("claim_clear"), Turn("yes"), Turn("no_thanks")]
+def with_otp(turns: list[Turn]) -> list[Turn]:
+    """Speak the mock OTP first so the call clears CallState.VERIFY."""
+    return [Turn(OTP_CLIP), *turns]
+
+
+_HAPPY = with_otp([Turn("hello_claim"), Turn("claim_clear"), Turn("yes"), Turn("no_thanks")])
 
 SCENARIOS = [
     Scenario("happy_path", _HAPPY),
-    Scenario("interrupt_mid_answer", [
+    Scenario("interrupt_mid_answer", with_otp([
         Turn("hello_claim"), Turn("claim_clear"), Turn("yes"),
-        Turn("interrupt_ok", mode="barge_in", offset_s=1.0)]),
-    Scenario("mumbled_claim", [
+        Turn("interrupt_ok", mode="barge_in", offset_s=1.0)])),
+    Scenario("mumbled_claim", with_otp([
         Turn("hello_claim"), Turn("claim_mumbled"), Turn("claim_clear"),
-        Turn("yes"), Turn("no_thanks")]),
-    Scenario("mumbled_twice", [
-        Turn("hello_claim"), Turn("claim_mumbled"), Turn("claim_mumbled2")],
+        Turn("yes"), Turn("no_thanks")])),
+    Scenario("mumbled_twice", with_otp([
+        Turn("hello_claim"), Turn("claim_mumbled"), Turn("claim_mumbled2")]),
         expect_escalation=True, expect_reason="slot_failed"),
     Scenario("slow_api", _HAPPY, api={"api_latency_s": 2.5, "api_latency_jitter_s": 0.0}),
-    Scenario("api_down", _HAPPY[:3], api={"api_down": True},
+    Scenario("api_down", with_otp([
+        Turn("hello_claim"), Turn("claim_clear"), Turn("yes")]),
+             api={"api_down": True},
              expect_escalation=True, expect_reason="tool_failure"),
-    Scenario("asks_for_human", [Turn("hello_claim"), Turn("want_human")],
+    Scenario("asks_for_human", with_otp([Turn("hello_claim"), Turn("want_human")]),
              expect_escalation=True, expect_reason="caller_request"),
     Scenario("noise_snr20", _HAPPY, noise_snr=20.0),
     Scenario("noise_snr10", _HAPPY, noise_snr=10.0),
@@ -370,6 +376,10 @@ def fmt(v, suffix="") -> str:
 
 
 async def main(args) -> None:
+    from dotenv import load_dotenv
+
+    load_dotenv(REPO / ".env")
+
     only = set(args.only.split(",")) if args.only else None
     scenarios = [s for s in SCENARIOS if only is None or s.name in only]
     missing = [t.clip for s in scenarios for t in s.turns if not (CLIPS_DIR / f"{t.clip}.wav").exists()]

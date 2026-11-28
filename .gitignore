@@ -44,3 +44,4 @@ benchmarks/results/_tmp/
 
 # Large-scale call corpus (generated audio + per-call traces)
 /benchmarks/corpus/
+/benchmarks/corpus-otp/

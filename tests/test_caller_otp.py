@@ -1,0 +1,53 @@
+"""Harness OTP turn: scripted callers clear VERIFY before the claim flow.
+
+No models, mic, or network. Imports only the pure helpers / scenario builders.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
+
+from call.flow import ActionKind, CallFlow, CallState
+from caller_otp import OTP_CLIP, speak_otp
+from config import CallConfig
+from eval_call import SCENARIOS
+from eval_call_corpus import build_specs
+
+
+def test_speak_otp_matches_default_call_config():
+    assert speak_otp() == "zero zero zero zero zero zero"
+    assert speak_otp(CallConfig().otp_code) == speak_otp()
+    assert speak_otp("123456") == "one two three four five six"
+
+
+def test_eval_scenarios_start_with_otp_clip():
+    assert len(SCENARIOS) == 10
+    for scn in SCENARIOS:
+        assert scn.turns[0].clip == OTP_CLIP, scn.name
+        assert scn.turns[0].mode == "reply"
+
+
+def test_corpus_specs_start_with_otp_text():
+    expected = speak_otp()
+    specs = build_specs(24, seed=0)
+    assert len(specs) == 24
+    for spec in specs:
+        assert spec["turns"][0]["text"] == expected, spec["id"]
+        assert spec["turns"][0]["mode"] == "reply"
+
+
+def test_otp_phrase_moves_verify_to_collect():
+    cfg = CallConfig()
+    flow = CallFlow(cfg)
+    assert flow.start().phrase_key == "greet_otp"
+    assert flow.state is CallState.VERIFY
+
+    action = flow.on_utterance(speak_otp(cfg.otp_code), None, None)
+    assert action.kind is ActionKind.SAY
+    assert action.phrase_key == "greet"
+    assert flow.state is CallState.COLLECT
+    assert flow.verified_caller_id == cfg.caller_id

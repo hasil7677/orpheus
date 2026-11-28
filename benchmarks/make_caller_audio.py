@@ -18,16 +18,20 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "benchmarks"))
 
 import numpy as np
 import soundfile as sf
 from scipy.signal import resample_poly
+
+from caller_otp import OTP_CLIP, speak_otp
 
 OUT_DIR = REPO / "benchmarks" / "clips_call"
 CALLER_VOICE = "am_michael"
 
 # name -> (text, speed)
 CLIPS: dict[str, tuple[str, float]] = {
+    OTP_CLIP: (speak_otp(), 0.95),
     "hello_claim": ("Hi, I'm calling to check on my claim.", 1.0),
     "claim_clear": ("It's C L M, four eight two nine one seven three.", 0.95),
     "claim_mumbled": ("Uh, it's C L M, four eight, two, nine, something.", 1.4),

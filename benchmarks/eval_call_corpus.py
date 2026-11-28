@@ -8,14 +8,16 @@ gen    Samples N call specs (category, caller voice, speed, claim number,
        phrasing, noise, API condition) with exact per-category quotas, and
        synthesizes the caller audio with Kokoro. Run it as its own process so
        Kokoro's memory is released before `run` loads the full pipeline.
+       Defaults to benchmarks/corpus-otp/ so the saved 200-call corpus under
+       benchmarks/corpus/ is never overwritten without --force.
 run    Replays the specs through the real pipeline (same harness as
        eval_call.py). Appends one JSON row per call to results-*.jsonl, so it
        can be stopped and resumed; finished call ids are skipped.
 report Per-category pass rates with Wilson 95% intervals, pooled latency
        percentiles, failure list. Writes benchmarks/results/*-call-corpus-*.md.
 
-Everything lives in benchmarks/corpus/ (git-ignored: generated audio is large
-and per-call traces carry transcripts). Only the report is meant to be committed.
+Default run/report still read benchmarks/corpus/ (the frozen baseline).
+gen writes to benchmarks/corpus-otp/ unless --corpus-dir is set.
 
 What this is NOT: real callers. Every caller is Kokoro TTS with clean prosody
 and no hesitation, so results are regression/robustness coverage of the
@@ -41,10 +43,19 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "benchmarks"))
 
-CORPUS_DIR = REPO / "benchmarks" / "corpus"
-CLIPS = CORPUS_DIR / "clips"
-SPECS = CORPUS_DIR / "specs.json"
+from caller_otp import speak_otp
+
+# Frozen 200-call baseline (do not overwrite without --force on gen).
+SAVED_CORPUS_DIR = REPO / "benchmarks" / "corpus"
+# Default gen target after the mock-OTP gate: new specs + clips, OTP first turn.
+DEFAULT_GEN_CORPUS_DIR = REPO / "benchmarks" / "corpus-otp"
 RESULTS_DIR = REPO / "benchmarks" / "results"
+
+
+def corpus_paths(root: Path) -> tuple[Path, Path, Path]:
+    """(corpus_dir, clips_dir, specs_path)"""
+    root = root.resolve()
+    return root, root / "clips", root / "specs.json"
 
 # Agent speaks with af_heart; callers never do.
 VOICES = [
@@ -136,6 +147,8 @@ def build_specs(n: int, seed: int) -> list[dict]:
         T = lambda text, sp=None, mode="reply", off=0.0: {
             "text": text, "speed": sp or spd(), "mode": mode, "offset_s": off}
         greet, yes, bye = T(rng.choice(GREET)), T(rng.choice(YES)), T(rng.choice(BYE))
+        # Mock OTP first: CallFlow.start() is VERIFY until this matches.
+        otp = T(speak_otp(), spd(0.95, 1.05))
         # Separate stream so adding a confirmation turn doesn't reshuffle every later spec.
         xr = random.Random(f"{seed}-{i}")
         confirm = lambda: {"text": xr.choice(YES), "speed": round(xr.uniform(0.88, 1.12), 2),
@@ -145,46 +158,60 @@ def build_specs(n: int, seed: int) -> list[dict]:
                 "noise_kind": None, "noise_snr": None}
         good = T(clear_claim(claim, rng), spd(0.9, 1.0))
         if cat == "happy":
-            turns = [greet, good, yes, bye]
+            turns = [otp, greet, good, yes, bye]
         elif cat == "noisy":
-            turns = [greet, good, yes, bye]
+            turns = [otp, greet, good, yes, bye]
             spec["noise_kind"] = rng.choice(["pink", "white", "babble"])
             spec["noise_snr"] = rng.choice([20.0, 10.0, 5.0])
         elif cat == "wrong_then_right":
-            turns = [greet, T(f"{rng.choice(CLAIM_LEAD)} {digits_text(unknown_claim(rng), rng)}", spd(0.9, 1.0)),
+            turns = [otp, greet, T(f"{rng.choice(CLAIM_LEAD)} {digits_text(unknown_claim(rng), rng)}", spd(0.9, 1.0)),
                      confirm(), good, yes, bye]
         elif cat == "mumbled_recover":
-            turns = [greet, T(mumbled_claim(claim, rng), spd(1.3, 1.5)), good, yes, bye]
+            turns = [otp, greet, T(mumbled_claim(claim, rng), spd(1.3, 1.5)), good, yes, bye]
         elif cat == "mumbled_fail":
-            turns = [greet, T(mumbled_claim(claim, rng), spd(1.3, 1.5)),
+            turns = [otp, greet, T(mumbled_claim(claim, rng), spd(1.3, 1.5)),
                      T(mumbled_claim(claim, rng), spd(1.3, 1.5))]
             spec.update(expect_escalation=True, expect_reason="slot_failed")
         elif cat == "unknown_twice":
-            turns = [greet]
+            turns = [otp, greet]
             for _ in range(2):  # the agent reads each number back and waits for a yes
                 turns += [T(f"{rng.choice(CLAIM_LEAD)} {digits_text(unknown_claim(rng), rng)}", spd(0.9, 1.0)),
                           confirm()]
             spec.update(expect_escalation=True, expect_reason="slot_failed")
         elif cat == "interrupt":
-            turns = [greet, good, yes,
+            turns = [otp, greet, good, yes,
                      T(rng.choice(INTERRUPT), mode="barge_in", off=round(rng.uniform(0.5, 2.5), 1))]
         elif cat == "slow_api":
-            turns = [greet, good, yes, bye]
+            turns = [otp, greet, good, yes, bye]
             spec["api"] = {"api_latency_s": round(rng.uniform(1.5, 3.5), 1), "api_latency_jitter_s": 0.0}
         elif cat == "flaky_api":
-            turns = [greet, good, yes, bye]
+            turns = [otp, greet, good, yes, bye]
             spec["api"] = {"api_failure_rate": 0.3, "api_seed": rng.randrange(1000)}
         elif cat == "api_down":
-            turns = [greet, good, yes]
+            turns = [otp, greet, good, yes]
             spec.update(api={"api_down": True}, expect_escalation=True, expect_reason="tool_failure")
         else:  # asks_for_human
-            turns = [greet, T(rng.choice(HUMAN))]
+            turns = [otp, greet, T(rng.choice(HUMAN))]
             spec.update(expect_escalation=True, expect_reason="caller_request")
         for t in turns:
             t["clip"] = synth_name(t["text"], voice, t["speed"])
         spec["turns"] = turns
         specs.append(spec)
     return specs
+
+
+def _resolve_gen_dir(args) -> Path:
+    root = Path(args.corpus_dir) if args.corpus_dir else DEFAULT_GEN_CORPUS_DIR
+    if not root.is_absolute():
+        root = (REPO / root).resolve()
+    else:
+        root = root.resolve()
+    if root == SAVED_CORPUS_DIR.resolve() and not args.force:
+        sys.exit(
+            f"Refusing to write into the saved corpus at {SAVED_CORPUS_DIR}. "
+            f"Pass --corpus-dir (default {DEFAULT_GEN_CORPUS_DIR.name}) or --force."
+        )
+    return root
 
 
 def cmd_gen(args) -> None:
@@ -195,13 +222,14 @@ def cmd_gen(args) -> None:
 
     from models.tts import KOKORO_MODEL_PATH, KOKORO_VOICES_PATH
 
+    corpus_dir, clips_dir, specs_path = corpus_paths(_resolve_gen_dir(args))
     specs = build_specs(args.n, args.seed)
-    CLIPS.mkdir(parents=True, exist_ok=True)
+    clips_dir.mkdir(parents=True, exist_ok=True)
     kokoro = Kokoro(str(KOKORO_MODEL_PATH), str(KOKORO_VOICES_PATH))
     made = reused = 0
     for spec in specs:
         for t in spec["turns"]:
-            path = CLIPS / f"{t['clip']}.wav"
+            path = clips_dir / f"{t['clip']}.wav"
             if path.exists():
                 reused += 1
                 continue
@@ -212,12 +240,12 @@ def cmd_gen(args) -> None:
             made += 1
         if (made + reused) % 50 == 0:
             print(f"  {made} synthesized, {reused} reused")
-    SPECS.write_text(json.dumps({"seed": args.seed, "n": args.n, "specs": specs}, indent=1),
-                     encoding="utf-8")
+    specs_path.write_text(json.dumps({"seed": args.seed, "n": args.n, "specs": specs}, indent=1),
+                          encoding="utf-8")
     cats = {}
     for s in specs:
         cats[s["category"]] = cats.get(s["category"], 0) + 1
-    print(f"{len(specs)} calls, {made} new clips, {reused} reused -> {SPECS}")
+    print(f"{len(specs)} calls, {made} new clips, {reused} reused -> {specs_path}")
     print(json.dumps(cats, indent=1))
 
 
@@ -229,6 +257,26 @@ def passed(row: dict, spec: dict) -> bool:
     if not row["correct_escalation"]:
         return False
     return bool(row["completed"]) or spec["expect_escalation"]
+
+
+def _resolve_corpus_dir(args) -> Path:
+    """run/report default to the saved baseline; pass --corpus-dir for a gen tag."""
+    raw = getattr(args, "corpus_dir", None) or str(SAVED_CORPUS_DIR)
+    root = Path(raw)
+    if not root.is_absolute():
+        root = (REPO / root).resolve()
+    else:
+        root = root.resolve()
+    return root
+
+
+def _probe_clip(turns: list[dict]) -> str:
+    """SNR probe: prefer a post-OTP claim-ish turn (index 2), not the OTP itself."""
+    if len(turns) > 2:
+        return turns[2]["clip"]
+    if len(turns) > 1:
+        return turns[1]["clip"]
+    return turns[0]["clip"]
 
 
 async def cmd_run_async(args) -> None:
@@ -245,17 +293,18 @@ async def cmd_run_async(args) -> None:
     from core.orchestrator import PipelineOrchestrator
     from mix_noise import make_noise
 
-    specs = json.loads(SPECS.read_text(encoding="utf-8"))["specs"]
+    corpus_dir, clips_dir, specs_path = corpus_paths(_resolve_corpus_dir(args))
+    specs = json.loads(specs_path.read_text(encoding="utf-8"))["specs"]
     base = "phone" if args.phone else "wide"
     mode = base + (f"-{args.tag}" if args.tag else "")
-    out = CORPUS_DIR / f"results-{mode}.jsonl"
+    out = corpus_dir / f"results-{mode}.jsonl"
     done = set()
     if out.exists():
         done = {json.loads(l)["id"] for l in out.read_text(encoding="utf-8").splitlines() if l.strip()}
     todo = [s for s in specs if s["id"] not in done]
     if args.only_failed:
         # After-fix arm: re-run just the calls that failed in the frozen baseline.
-        src = CORPUS_DIR / f"results-{base}.jsonl"
+        src = corpus_dir / f"results-{base}.jsonl"
         failed = {r["id"] for r in map(json.loads, src.read_text(encoding="utf-8").splitlines())
                   if not r["passed"]}
         todo = [s for s in todo if s["id"] in failed]
@@ -289,19 +338,20 @@ async def cmd_run_async(args) -> None:
     loop_task = asyncio.create_task(orch.run_loop())
     spk_task = asyncio.create_task(ec.speaker_sim(orch, stop))
     warm = CallController(orch, orch.llm, MockClaimsAPI(config.call),
-                          CallRecorder(CORPUS_DIR / "_tmp", CORPUS_DIR / "_tmp"), config)
+                          CallRecorder(corpus_dir / "_tmp", corpus_dir / "_tmp"), config)
     await warm.prepare()
 
     rng = np.random.default_rng(0)
     sr = ec.SR
     pool = []
-    for wav in sorted(CLIPS.glob("*.wav"))[:: max(1, len(list(CLIPS.glob("*.wav"))) // 12)][:12]:
+    wavs = sorted(clips_dir.glob("*.wav"))
+    for wav in wavs[:: max(1, len(wavs) // 12)][:12]:
         a, _ = sf.read(wav, dtype="float32")
         pool.append(a)
     noises = {k: make_noise(k, sr * 60, sr, rng, pool if k == "babble" else None)
               for k in ("pink", "white", "babble")}
 
-    trace_dir = CORPUS_DIR / f"traces-{mode}"
+    trace_dir = corpus_dir / f"traces-{mode}"
     run_args = SimpleNamespace(reps=1, phone=args.phone, stub_llm=args.stub_llm)
     t0 = time.monotonic()
     ok = n_done = consec_err = 0
@@ -313,9 +363,9 @@ async def cmd_run_async(args) -> None:
             turns = [ec.Turn(t["clip"], t["mode"], t["offset_s"]) for t in spec["turns"]]
             scn = ec.Scenario(
                 spec["id"], turns, spec["expect_escalation"], spec["expect_reason"], spec["api"],
-                spec["noise_snr"], claim=spec["claim"], clips_dir=CLIPS,
-                noise_src=noises.get(spec["noise_kind"]), probe_clip=spec["turns"][1]["clip"]
-                if len(spec["turns"]) > 1 else spec["turns"][0]["clip"])
+                spec["noise_snr"], claim=spec["claim"], clips_dir=clips_dir,
+                noise_src=noises.get(spec["noise_kind"]),
+                probe_clip=_probe_clip(spec["turns"]))
             try:
                 row = await ec.run_scenario(orch, config, warm._cache, scn, run_args, 0,
                                             trace_dir, noises["pink"])
@@ -347,7 +397,7 @@ async def cmd_run_async(args) -> None:
         loop_task.cancel()
         spk_task.cancel()
         import shutil
-        shutil.rmtree(CORPUS_DIR / "_tmp", ignore_errors=True)
+        shutil.rmtree(corpus_dir / "_tmp", ignore_errors=True)
 
 
 # --------------------------------------------------------------------- report
@@ -370,10 +420,11 @@ def pct(vals: list[float], q: float) -> float | None:
 
 
 def cmd_report(args) -> None:
+    corpus_dir, _clips_dir, specs_path = corpus_paths(_resolve_corpus_dir(args))
     mode = ("phone" if args.phone else "wide") + (f"-{args.tag}" if args.tag else "")
-    src = CORPUS_DIR / f"results-{mode}.jsonl"
+    src = corpus_dir / f"results-{mode}.jsonl"
     rows = [json.loads(l) for l in src.read_text(encoding="utf-8").splitlines() if l.strip()]
-    spec_n = json.loads(SPECS.read_text(encoding="utf-8"))["n"]
+    spec_n = json.loads(specs_path.read_text(encoding="utf-8"))["n"]
 
     def line(label, rs):
         k = sum(r["passed"] for r in rs)
@@ -425,6 +476,10 @@ if __name__ == "__main__":
     g = sub.add_parser("gen")
     g.add_argument("--n", type=int, default=200)
     g.add_argument("--seed", type=int, default=0)
+    g.add_argument("--corpus-dir", default="",
+                   help=f"write specs+clips here (default {DEFAULT_GEN_CORPUS_DIR.name})")
+    g.add_argument("--force", action="store_true",
+                   help="allow writing into the saved benchmarks/corpus/ tree")
     r = sub.add_parser("run")
     r.add_argument("--phone", action="store_true")
     r.add_argument("--limit", type=int, default=0)
@@ -433,6 +488,8 @@ if __name__ == "__main__":
     r.add_argument("--stub-llm", action="store_true")
     r.add_argument("--stub-tts", action="store_true")
     r.add_argument("--tag", default="", help="separate results/traces set, e.g. afterfix")
+    r.add_argument("--corpus-dir", default="",
+                   help="specs/clips/results root (default benchmarks/corpus)")
     r.add_argument("--only-failed", action="store_true",
                    help="run only ids that failed in the untagged results file")
     r.add_argument("--ids", default="",
@@ -440,6 +497,8 @@ if __name__ == "__main__":
     p = sub.add_parser("report")
     p.add_argument("--phone", action="store_true")
     p.add_argument("--tag", default="")
+    p.add_argument("--corpus-dir", default="",
+                   help="specs/results root (default benchmarks/corpus)")
     a = ap.parse_args()
     if a.cmd == "gen":
         cmd_gen(a)
