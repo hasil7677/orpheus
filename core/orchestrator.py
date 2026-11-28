@@ -169,17 +169,21 @@ class PipelineOrchestrator:
         return float(np.sqrt(np.mean(x * x)))
 
     def _update_noise_floor(self, rms: float) -> None:
-        """Track ambient level: rise slowly, fall faster."""
+        """Track ambient level with slow rise and slow fall.
+
+        Fast downward adapt (ORP-13 first live run) let quiet valleys in babble
+        pull the floor down after a loud caller turn; normal babble peaks then
+        cleared the barge margin for sustained stretches (c0102 mid-call).
+        Keep both directions slow so the floor holds the ambient bed.
+        """
         floor = self._noise_floor_rms
         if floor <= 0.0:
             self._noise_floor_rms = rms
             return
         if rms < floor:
-            self._noise_floor_rms = 0.90 * floor + 0.10 * rms
-        else:
-            # Slow rise so continuous babble becomes the floor without a
-            # talk-over instantly rewriting it.
             self._noise_floor_rms = 0.995 * floor + 0.005 * rms
+        else:
+            self._noise_floor_rms = 0.998 * floor + 0.002 * rms
 
     def _barge_loud_enough(self, rms: float) -> bool:
         """True when this chunk is loud enough vs ambient to count as barge speech.

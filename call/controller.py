@@ -176,6 +176,11 @@ class CallController:
                 self.rec.event("greeting_replay", phrase=self._opening_phrase)
                 asyncio.get_running_loop().call_soon(self._schedule_greeting_replay)
             return
+        # OTP reprompt under babble (c0102 fix3): caller already spoke once so
+        # _awaiting_caller is false, but VERIFY still has nothing to disclose.
+        # Counting these burns the mid-call barge budget before COLLECT.
+        if self.flow.state is CallState.VERIFY:
+            return
         action = self.flow.on_barge_in()
         if action is not None:
             # Can't await in the audio loop. Stash it; the caller's interrupting

@@ -457,6 +457,25 @@ async def test_opener_barges_do_not_escalate_before_caller_speaks(tmp_path):
                    for r in records if r["type"] == "call_end")
 
 
+async def test_verify_reprompt_barges_do_not_count(tmp_path):
+    """After a failed OTP, babble over the reprompt must not burn barge budget."""
+    async def body(orch, ctrl, api, rec):
+        ctrl._awaiting_caller = False
+        assert ctrl.flow.state.name == "VERIFY"
+        for _ in range(5):
+            orch.state = PipelineState.SPEAKING
+            orch._handle_barge_in()
+            await asyncio.sleep(0)
+        assert ctrl.flow.barge_ins == 0
+        assert not ctrl.done.is_set()
+
+    records = await with_call(tmp_path, body, verify=False, no_input_timeout_s=30,
+                              max_barge_ins=3)
+    assert len(kinds(records, "barge_in")) == 5
+    assert not any(r.get("reason") == "repeated_barge_ins"
+                   for r in records if r["type"] == "call_end")
+
+
 async def test_no_caller_turn_records_no_input(tmp_path):
     async def body(orch, ctrl, api, rec):
         await asyncio.sleep(0.6)
