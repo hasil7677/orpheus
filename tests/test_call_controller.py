@@ -344,7 +344,7 @@ async def test_wrong_otp_twice_never_calls_get_claim(tmp_path):
         assert api.calls == 0
         assert ctrl.flow.lookup_allowed is False
 
-    records = await with_call(tmp_path, body, verify=False)
+    records = await with_call(tmp_path, body, verify=False, otp_max_attempts=2)
     end = next(r for r in records if r["type"] == "call_end")
     assert (end["outcome"], end["reason"]) == ("escalated", "auth_failed")
     assert not kinds(records, "lookup_blocked")  # never reached LOOKUP
@@ -358,7 +358,7 @@ async def test_empty_then_garbled_otp_never_calls_get_claim(tmp_path):
         assert ctrl.done.is_set()
         assert api.calls == 0
 
-    records = await with_call(tmp_path, body, verify=False)
+    records = await with_call(tmp_path, body, verify=False, otp_max_attempts=2)
     end = next(r for r in records if r["type"] == "call_end")
     assert (end["outcome"], end["reason"]) == ("escalated", "auth_failed")
     _assert_no_status_words(_agent_text(records))
@@ -372,7 +372,7 @@ async def test_claim_before_otp_never_calls_get_claim(tmp_path):
         assert api.calls == 0
         assert ctrl.flow.lookup_allowed is False
 
-    records = await with_call(tmp_path, body, verify=False)
+    records = await with_call(tmp_path, body, verify=False, otp_max_attempts=2)
     end = next(r for r in records if r["type"] == "call_end")
     assert (end["outcome"], end["reason"]) == ("escalated", "auth_failed")
     _assert_no_status_words(_agent_text(records))

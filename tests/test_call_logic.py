@@ -684,7 +684,7 @@ def test_unverified_yes_does_not_look_up():
 
 
 def test_otp_failure_never_reaches_collect():
-    f = make_flow()
+    f = make_flow(otp_max_attempts=2)
     f.start()
     a = f.on_utterance("one two three four five six", None, None)
     assert a.phrase_key == "reprompt_otp" and f.state is CallState.VERIFY
@@ -705,7 +705,7 @@ def _no_status_in_phrase(phrase_key: str | None) -> None:
 
 
 def test_wrong_otp_twice_escalates_auth_failed_without_status():
-    f = make_flow()
+    f = make_flow(otp_max_attempts=2)
     f.start()
     a = f.on_utterance("one two three four five six", None, None)
     assert a.phrase_key == "reprompt_otp" and f.state is CallState.VERIFY
@@ -719,7 +719,7 @@ def test_wrong_otp_twice_escalates_auth_failed_without_status():
 
 
 def test_empty_otp_counts_as_failed_attempt():
-    f = make_flow()
+    f = make_flow(otp_max_attempts=2)
     f.start()
     a = f.on_empty_utterance()
     assert a.phrase_key == "reprompt_otp" and f.state is CallState.VERIFY
@@ -730,7 +730,7 @@ def test_empty_otp_counts_as_failed_attempt():
 
 
 def test_garbled_otp_never_looks_up():
-    f = make_flow()
+    f = make_flow(otp_max_attempts=2)
     f.start()
     a = f.on_utterance("asdf qwer zxcv", None, None)
     assert a.phrase_key == "reprompt_otp" and f.state is CallState.VERIFY
@@ -743,7 +743,7 @@ def test_garbled_otp_never_looks_up():
 
 def test_claim_number_during_verify_does_not_look_up():
     """Skipping the OTP and saying a claim number must not authorize a lookup."""
-    f = make_flow()
+    f = make_flow(otp_max_attempts=2)
     f.start()
     a = f.on_utterance("clm 4829173", None, None)
     assert f.state is CallState.VERIFY
