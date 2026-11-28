@@ -5,7 +5,7 @@
 torch
 silero-vad==5.1.2
 
-# STT — Moonshine via ONNX Runtime (GPU)
+# STT — Moonshine via ONNX Runtime (CPU; the package builds sessions with no GPU provider)
 useful-moonshine-onnx
 
 # Turn detection (approach B, semantic endpointing) — Whisper feature
