@@ -29,7 +29,6 @@ plus event counts (barge-ins, re-prompts, fillers, timeouts) from the trace.
 
 import argparse
 import asyncio
-import contextlib
 import json
 import math
 import statistics
@@ -300,14 +299,16 @@ async def commit_caller_utterance(orch) -> None:
     Babble can keep VAD above threshold so silence_timeout never fires; without
     an explicit commit the OTP turn never reaches STT. Mirrors a caller who
     finished speaking even if the room is still noisy.
+
+    Does not await the agent turn task. Awaiting it (ORP-12) ran the full
+    reply — including ANSWER TTS — before the caller loop reached a barge_in
+    turn, so talk-over never saw SPEAKING (fix3/nogate: barge_ins=0, timeout).
+    The next reply turn still waits via agent_quiet; barge_in waits for
+    ANSWER+SPEAKING concurrently with that task.
     """
     if orch.state != PipelineState.LISTENING or not orch.utterance_buffer:
         return
     await orch._finalize_utterance()
-    task = orch.current_task
-    if task is not None and not task.done():
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
 
 
 async def caller(orch, ctrl, mic: Mic, scn: Scenario, phone: bool) -> None:
@@ -342,6 +343,10 @@ async def caller(orch, ctrl, mic: Mic, scn: Scenario, phone: bool) -> None:
             and not ctrl.done.is_set()
             and ctrl.flow.state is CallState.VERIFY
         ):
+            # Wait for the OTP reprompt to finish before re-saying the code.
+            # commit no longer awaits the agent task (barge_in needs overlap).
+            if not await agent_quiet(orch, ctrl):
+                return
             continue  # re-say the code after a failed attempt
         i += 1
     # Script exhausted: stay silent until the call ends (or the scenario times out).

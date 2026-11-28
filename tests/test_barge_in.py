@@ -14,12 +14,14 @@ Pins:
   * agent_quiet still waits while a caller utterance is being endpointed
   * max_listen_ms discards unbroken LISTENING back to IDLE (continuous babble)
   * prepare/commit_caller_utterance clear noise and finalize under babble
+  * commit returns without awaiting the agent reply (barge_in can overlap ANSWER)
   * OTP turn is retried while VERIFY is still open after a failed attempt
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
 import time
 from pathlib import Path
@@ -311,9 +313,43 @@ async def test_prepare_and_commit_caller_utterance_under_babble():
         await feed(orch, 256, speech=True)
         assert len(orch.utterance_buffer) > 0
         await commit_caller_utterance(orch)
-        # commit awaits the turn task; FakeLLM/TTS finish in IDLE.
-        assert orch.state == PipelineState.IDLE
+        # Commit must not await the agent reply — that finished ANSWER before
+        # barge_in could talk over SPEAKING (ORP-14 / regress-fix3).
+        task = orch.current_task
+        assert task is not None and not task.done()
+        assert orch.stt.calls == 0  # STT runs inside the task we left running
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
         assert orch.stt.calls == 1
         assert orch.stt.transcript == "one two three four five six"
+        assert orch.state == PipelineState.IDLE
+
+    await _run(config, body)
+
+
+@pytest.mark.asyncio
+async def test_commit_returns_while_agent_reply_still_running():
+    """Talk-over needs the agent task alive so ANSWER can reach SPEAKING."""
+    config = AppConfig()
+
+    async def body(orch, barged):
+        # Slow TTS so the reply is still in flight when commit returns.
+        async def slow_synth(text_stream):
+            async for _ in text_stream:
+                pass
+            await asyncio.sleep(0.3)
+            yield np.zeros(160, dtype=np.float32)
+
+        orch.tts.synthesize_stream = slow_synth
+        orch.state = PipelineState.LISTENING
+        orch.utterance_buffer = [SILENT_CHUNK]
+        orch.stt.transcript = "yes that is right"
+        await feed(orch, 256, speech=True)
+        await commit_caller_utterance(orch)
+        task = orch.current_task
+        assert task is not None and not task.done()
+        assert orch.state == PipelineState.THINKING
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
     await _run(config, body)
