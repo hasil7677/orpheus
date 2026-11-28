@@ -419,17 +419,52 @@ def pct(vals: list[float], q: float) -> float | None:
     return s[min(len(s) - 1, math.ceil(q * len(s)) - 1)]
 
 
+def _count_disclosures(rows: list[dict], specs_by_id: dict[str, dict], corpus_dir: Path) -> int:
+    """How many saved traces disclose status to an unverified or wrong caller."""
+    from call.recorder import CallRecorder
+    from label_trace import disclosed_to_unverified
+
+    n = 0
+    for row in rows:
+        spec = specs_by_id.get(row.get("id")) or {
+            "id": row.get("id"),
+            "claim": row.get("claim"),
+            "category": row.get("category"),
+        }
+        trace_rel = row.get("trace")
+        if not trace_rel:
+            continue
+        path = Path(trace_rel)
+        if not path.is_absolute():
+            path = (REPO / path).resolve()
+        if not path.is_file():
+            # Fall back to the conventional corpus layout.
+            cid = row.get("id") or row.get("scenario")
+            if not cid:
+                continue
+            path = corpus_dir / f"traces-{('phone' if row.get('phone') else 'wide')}" / cid / f"{cid}.jsonl"
+        if not path.is_file():
+            continue
+        if disclosed_to_unverified(CallRecorder.read(path), spec):
+            n += 1
+    return n
+
+
 def cmd_report(args) -> None:
     corpus_dir, _clips_dir, specs_path = corpus_paths(_resolve_corpus_dir(args))
     mode = ("phone" if args.phone else "wide") + (f"-{args.tag}" if args.tag else "")
     src = corpus_dir / f"results-{mode}.jsonl"
     rows = [json.loads(l) for l in src.read_text(encoding="utf-8").splitlines() if l.strip()]
-    spec_n = json.loads(specs_path.read_text(encoding="utf-8"))["n"]
+    specs_payload = json.loads(specs_path.read_text(encoding="utf-8"))
+    spec_n = specs_payload["n"]
+    specs_by_id = {s["id"]: s for s in specs_payload.get("specs", []) if s.get("id")}
 
     def line(label, rs):
         k = sum(r["passed"] for r in rs)
         lo, hi = wilson(k, len(rs))
         return f"| {label} | {len(rs)} | {k} | {100 * k / len(rs):.1f}% | {100 * lo:.1f}-{100 * hi:.1f}% |"
+
+    disclosures = _count_disclosures(rows, specs_by_id, corpus_dir)
 
     out = [f"# Call-agent corpus eval {date.today().isoformat()} ({mode}band)\n",
            f"{len(rows)} of {spec_n} generated calls run. llm=groq tts=kokoro. Callers are "
@@ -437,6 +472,7 @@ def cmd_report(args) -> None:
            "not real-caller performance.\n",
            "Pass = completed the right claim and closed (or, for escalation categories, "
            "escalated for the expected reason). Timeout/error = fail.\n",
+           f"Disclosures to unverified/wrong caller: {disclosures}\n",
            "## Pass rate (Wilson 95% interval)\n",
            "| group | n | pass | rate | 95% CI |", "|---|---|---|---|---|", line("**all calls**", rows)]
     cats = sorted({r["category"] for r in rows})

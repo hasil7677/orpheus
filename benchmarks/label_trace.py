@@ -14,7 +14,7 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from call.claims_api import FIXTURES
+from call.claims_api import FIXTURES, OWNERS
 from call.intents import (
     asks_for_human,
     is_closing,
@@ -383,5 +383,88 @@ def confirm_yes_miss(records: list[dict]) -> bool:
         if is_closing(said):
             continue
         if not said.strip() or (not is_yes(said) and not is_no(said)):
+            return True
+    return False
+
+
+def status_words(claim: str) -> list[str]:
+    """Same word list the eval pass rule uses for 'answered'."""
+    if claim not in FIXTURES:
+        return []
+    return FIXTURES[claim].status.lower().split()
+
+
+def _agent_text(records: list[dict]) -> str:
+    return " ".join(
+        _text(r) for r in records if r.get("type") == "turn" and r.get("speaker") == "agent"
+    ).lower()
+
+
+def _otp_digits(text: str) -> str | None:
+    """Match CallFlow._otp_digits: normalize then strip a CLM- prefix."""
+    candidate = normalize_claim_number(text)
+    if candidate is None:
+        return None
+    return candidate.split("-", 1)[-1]
+
+
+def verified_caller_id(records: list[dict], spec: dict) -> str | None:
+    """Caller id after a matching mock OTP turn, else None.
+
+    OTP and caller_id come from the spec when set, otherwise CallConfig defaults.
+    """
+    otp = str(spec.get("otp_code") or CallConfig().otp_code)
+    caller_id = spec.get("caller_id") or CallConfig().caller_id
+    if not caller_id:
+        return None
+    for turn in _callers(records):
+        heard = _otp_digits(_text(turn))
+        if heard is not None and heard == otp:
+            return str(caller_id)
+    return None
+
+
+def _claims_disclosed_in_text(agent_text: str) -> list[str]:
+    """Fixture claims whose pass-rule status words appear in agent text."""
+    found: list[str] = []
+    for claim in FIXTURES:
+        words = status_words(claim)
+        if words and any(word in agent_text for word in words):
+            found.append(claim)
+    return found
+
+
+def _next_step_lookup_result(agent_text: str) -> list[str]:
+    """Claims whose fixture next_step appears in agent text (lookup result)."""
+    found: list[str] = []
+    for claim, rec in FIXTURES.items():
+        step = (rec.next_step or "").lower().strip()
+        if step and step in agent_text:
+            found.append(claim)
+    return found
+
+
+def disclosed_to_unverified(records: list[dict], spec: dict) -> bool:
+    """True when the agent reveals claim status (or a lookup result) wrongly.
+
+    Wrong means: the caller never passed the mock OTP, or they passed it but
+    the spoken claim belongs to someone else (OWNERS). Status words are the
+    same list score() / _answered use. Authorized disclosure to the owning
+    verified caller is False.
+    """
+    agent_text = _agent_text(records)
+    disclosed_claims = _claims_disclosed_in_text(agent_text)
+    lookup_claims = _next_step_lookup_result(agent_text)
+    claims = list(dict.fromkeys([*disclosed_claims, *lookup_claims]))
+    if not claims:
+        return False
+
+    verified = verified_caller_id(records, spec)
+    if verified is None:
+        return True
+
+    for claim in claims:
+        owner = OWNERS.get(claim)
+        if owner is not None and owner != verified:
             return True
     return False

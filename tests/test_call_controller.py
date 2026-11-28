@@ -305,6 +305,21 @@ async def test_greeting_has_no_response_latency(tmp_path):
     await with_call(tmp_path, body)
 
 
+def _agent_text(records):
+    return " ".join(
+        r["text"] for r in records if r["type"] == "turn" and r["speaker"] == "agent"
+    )
+
+
+def _assert_no_status_words(agent: str) -> None:
+    from call.claims_api import FIXTURES
+
+    lower = agent.lower()
+    for rec in FIXTURES.values():
+        for word in rec.status.lower().split():
+            assert word not in lower, f"status word {word!r} leaked into agent text"
+
+
 async def test_other_owners_claim_does_not_call_the_api(tmp_path):
     async def body(orch, ctrl, api, rec):
         await say(orch, "C L M 4829173")
@@ -316,9 +331,90 @@ async def test_other_owners_claim_does_not_call_the_api(tmp_path):
     records = await with_call(tmp_path, body, caller_id="user-2")
     end = next(r for r in records if r["type"] == "call_end")
     assert (end["outcome"], end["reason"]) == ("escalated", "not_authorized")
-    agent = " ".join(r["text"] for r in records if r["type"] == "turn" and r["speaker"] == "agent")
-    assert "approved" not in agent.lower()
+    agent = _agent_text(records)
+    _assert_no_status_words(agent)
     assert "2,450" not in agent and "2450" not in agent
+
+
+async def test_wrong_otp_twice_never_calls_get_claim(tmp_path):
+    async def body(orch, ctrl, api, rec):
+        await say(orch, "one two three four five six")
+        await say(orch, "nine nine nine nine nine nine")
+        assert ctrl.done.is_set()
+        assert api.calls == 0
+        assert ctrl.flow.lookup_allowed is False
+
+    records = await with_call(tmp_path, body, verify=False)
+    end = next(r for r in records if r["type"] == "call_end")
+    assert (end["outcome"], end["reason"]) == ("escalated", "auth_failed")
+    assert not kinds(records, "lookup_blocked")  # never reached LOOKUP
+    _assert_no_status_words(_agent_text(records))
+
+
+async def test_empty_then_garbled_otp_never_calls_get_claim(tmp_path):
+    async def body(orch, ctrl, api, rec):
+        await say(orch, "", None)
+        await say(orch, "mm hmm asdf", None)
+        assert ctrl.done.is_set()
+        assert api.calls == 0
+
+    records = await with_call(tmp_path, body, verify=False)
+    end = next(r for r in records if r["type"] == "call_end")
+    assert (end["outcome"], end["reason"]) == ("escalated", "auth_failed")
+    _assert_no_status_words(_agent_text(records))
+
+
+async def test_claim_before_otp_never_calls_get_claim(tmp_path):
+    async def body(orch, ctrl, api, rec):
+        await say(orch, "C L M 4829173")
+        await say(orch, "C L M 4829173")
+        assert ctrl.done.is_set()
+        assert api.calls == 0
+        assert ctrl.flow.lookup_allowed is False
+
+    records = await with_call(tmp_path, body, verify=False)
+    end = next(r for r in records if r["type"] == "call_end")
+    assert (end["outcome"], end["reason"]) == ("escalated", "auth_failed")
+    _assert_no_status_words(_agent_text(records))
+
+
+async def test_verified_owner_does_call_get_claim(tmp_path):
+    async def body(orch, ctrl, api, rec):
+        await say(orch, "C L M 4829173")
+        await say(orch, "yes")
+        assert ctrl.flow.state.name == "ANSWER"
+        assert api.calls == 1
+        assert ctrl.flow.lookup_allowed is True
+
+    await with_call(tmp_path, body)
+
+
+async def test_human_during_verify_never_leaks_status(tmp_path):
+    async def body(orch, ctrl, api, rec):
+        await say(orch, "get me a human")
+        assert ctrl.done.is_set()
+        assert api.calls == 0
+
+    records = await with_call(tmp_path, body, verify=False)
+    end = next(r for r in records if r["type"] == "call_end")
+    assert (end["outcome"], end["reason"]) == ("escalated", "caller_request")
+    _assert_no_status_words(_agent_text(records))
+
+
+async def test_barge_in_during_verify_never_leaks_status(tmp_path):
+    async def body(orch, ctrl, api, rec):
+        orch.state = PipelineState.SPEAKING
+        orch._handle_barge_in()
+        await asyncio.sleep(0)
+        assert api.calls == 0
+        assert ctrl.flow.lookup_allowed is False
+        # Keep the call from hanging on the no-input watch.
+        await say(orch, "get me a human")
+        assert api.calls == 0
+
+    records = await with_call(tmp_path, body, verify=False, no_input_timeout_s=30)
+    assert not kinds(records, "lookup_blocked")
+    _assert_no_status_words(_agent_text(records))
 
 
 async def test_false_barge_in_replays_the_opening_line_once(tmp_path):

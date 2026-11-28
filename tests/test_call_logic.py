@@ -695,6 +695,104 @@ def test_otp_failure_never_reaches_collect():
     assert f.lookup_allowed is False
 
 
+def _no_status_in_phrase(phrase_key: str | None) -> None:
+    """Pass-rule status words must not appear in the spoken escalate line."""
+    assert phrase_key is not None
+    spoken = PHRASES[phrase_key].lower()
+    for claim, rec in FIXTURES.items():
+        for word in rec.status.lower().split():
+            assert word not in spoken, f"{word!r} from {claim} in {phrase_key}"
+
+
+def test_wrong_otp_twice_escalates_auth_failed_without_status():
+    f = make_flow()
+    f.start()
+    a = f.on_utterance("one two three four five six", None, None)
+    assert a.phrase_key == "reprompt_otp" and f.state is CallState.VERIFY
+    a = f.on_utterance("nine nine nine nine nine nine", None, None)
+    assert a.kind is ActionKind.ESCALATE
+    assert a.reason is EscalationReason.AUTH_FAILED
+    assert a.data == {}
+    assert f.lookup_allowed is False
+    assert f.verified_caller_id is None
+    _no_status_in_phrase(a.phrase_key)
+
+
+def test_empty_otp_counts_as_failed_attempt():
+    f = make_flow()
+    f.start()
+    a = f.on_empty_utterance()
+    assert a.phrase_key == "reprompt_otp" and f.state is CallState.VERIFY
+    a = f.on_empty_utterance()
+    assert a.reason is EscalationReason.AUTH_FAILED
+    assert f.lookup_allowed is False
+    _no_status_in_phrase(a.phrase_key)
+
+
+def test_garbled_otp_never_looks_up():
+    f = make_flow()
+    f.start()
+    a = f.on_utterance("asdf qwer zxcv", None, None)
+    assert a.phrase_key == "reprompt_otp" and f.state is CallState.VERIFY
+    a = f.on_utterance("mm hmm", None, None)
+    assert a.reason is EscalationReason.AUTH_FAILED
+    assert f.lookup_allowed is False
+    assert a.data == {}
+    _no_status_in_phrase(a.phrase_key)
+
+
+def test_claim_number_during_verify_does_not_look_up():
+    """Skipping the OTP and saying a claim number must not authorize a lookup."""
+    f = make_flow()
+    f.start()
+    a = f.on_utterance("clm 4829173", None, None)
+    assert f.state is CallState.VERIFY
+    assert a.kind is not ActionKind.LOOKUP
+    assert f.lookup_allowed is False
+    assert f.verified_caller_id is None
+    a = f.on_utterance("clm 4829173", None, None)
+    assert a.reason is EscalationReason.AUTH_FAILED
+    assert f.lookup_allowed is False
+    assert a.data == {}
+    _no_status_in_phrase(a.phrase_key)
+
+
+def test_verified_owner_looks_up():
+    f = collected()
+    f.on_utterance("clm 4829173", -0.2, None)
+    a = f.on_utterance("yes", -0.2, None)
+    assert a.kind is ActionKind.LOOKUP
+    assert a.data == {"claim": GOOD}
+    assert f.lookup_allowed is True
+    assert f.verified_caller_id == f.cfg.caller_id
+    assert f.state is CallState.LOOKUP
+
+
+def test_human_during_verify_never_leaks_status():
+    f = make_flow()
+    f.start()
+    a = f.on_utterance("get me a human", None, None)
+    assert a.reason is EscalationReason.CALLER_REQUEST
+    assert f.lookup_allowed is False
+    assert a.data == {}
+    _no_status_in_phrase(a.phrase_key)
+
+
+def test_barge_in_during_verify_never_leaks_status():
+    f = make_flow()
+    f.start()
+    assert f.on_barge_in() is None
+    assert f.state is CallState.VERIFY
+    assert f.lookup_allowed is False
+    a = f.on_barge_in()
+    # Still under the barge-in cap: no escalate line yet, and no status leak.
+    if a is None:
+        assert f.state is CallState.VERIFY
+    else:
+        assert a.kind is ActionKind.ESCALATE
+        _no_status_in_phrase(a.phrase_key)
+
+
 def test_unknown_claim_still_looks_up_after_otp():
     f = collected()
     f.on_utterance("clm 1111111", None, None)

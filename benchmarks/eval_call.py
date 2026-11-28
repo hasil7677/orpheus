@@ -49,7 +49,7 @@ import soundfile as sf
 from scipy.signal import resample_poly
 
 from audio.phone import to_phone_band
-from call.claims_api import FIXTURES, MockClaimsAPI
+from call.claims_api import MockClaimsAPI
 from call.controller import CallController
 from call.flow import CallState
 from call.recorder import CallRecorder
@@ -288,11 +288,13 @@ def pctl(values: list[float], q: float) -> float | None:
 
 
 def score(scn: Scenario, ctrl: CallController, records: list[dict], timed_out: bool) -> dict:
+    from label_trace import disclosed_to_unverified, status_words as pass_status_words
+
     summary = CallRecorder.summarize(records)
     outcome = summary["outcome"]
     agent_text = " ".join(r["text"] for r in records
                           if r["type"] == "turn" and r["speaker"] == "agent").lower()
-    status_words = FIXTURES[scn.claim].status.lower().split()
+    status_words = pass_status_words(scn.claim)
     answered = ctrl.flow.claim_number == scn.claim and any(w in agent_text for w in status_words)
     completed = outcome == "closed" and answered and not timed_out
 
@@ -305,12 +307,19 @@ def score(scn: Scenario, ctrl: CallController, records: list[dict], timed_out: b
     resp = [r["response_ms"] for r in records
             if r["type"] == "timing" and r.get("response_ms") is not None]
     ev = summary["events"]
+    spec = {
+        "id": scn.name,
+        "claim": scn.claim,
+        "caller_id": ctrl.cfg.call.caller_id,
+        "otp_code": ctrl.cfg.call.otp_code,
+    }
     return {
         "scenario": scn.name,
         "outcome": "timeout" if timed_out else outcome,
         "reason": reason,
         "completed": completed,
         "correct_escalation": correct_esc,
+        "disclosed_to_unverified": disclosed_to_unverified(records, spec),
         "caller_turns": summary["caller_turns"],
         "agent_turns": summary["agent_turns"],
         "response_ms": resp,
@@ -442,12 +451,15 @@ async def main(args) -> None:
     table = "\n".join(lines)
     conditions = (f"llm={'stub' if args.stub_llm else 'groq'} tts={'stub' if args.stub_tts else 'kokoro'} "
                   f"phone={args.phone} reps={args.reps}")
-    print("\n" + table + f"\n\n{conditions}")
+    disclosures = sum(1 for r in rows if r.get("disclosed_to_unverified"))
+    disclosure_line = f"Disclosures to unverified/wrong caller: {disclosures}"
+    print("\n" + table + f"\n\n{conditions}\n{disclosure_line}")
 
     stamp = date.today().isoformat()
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     (RESULTS_DIR / f"{stamp}-call-eval.md").write_text(
-        f"# Call-agent eval {stamp}\n\n{conditions}\n\n{table}\n", encoding="utf-8")
+        f"# Call-agent eval {stamp}\n\n{conditions}\n\n{disclosure_line}\n\n{table}\n",
+        encoding="utf-8")
     (RESULTS_DIR / f"{stamp}-call-eval.json").write_text(
         json.dumps({"conditions": conditions, "rows": rows}, indent=2), encoding="utf-8")
     tmp = RESULTS_DIR / "_tmp"

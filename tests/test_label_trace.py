@@ -10,10 +10,20 @@ from pathlib import Path
 
 import pytest
 
-from benchmarks.label_trace import FailureLabel, confirm_yes_miss, digit_diff, label_call
+from benchmarks.label_trace import (
+    FailureLabel,
+    confirm_yes_miss,
+    digit_diff,
+    disclosed_to_unverified,
+    label_call,
+    status_words,
+    verified_caller_id,
+)
 from call.claims_api import FIXTURES
 from call.intents import is_closing, normalize_claim_number
+from call.phrases import PHRASES
 from call.recorder import CallRecorder
+from config import CallConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 GOOD = "CLM-4829173"
@@ -259,6 +269,86 @@ def test_passed_approved_call():
     ]
     got = label_call(records, spec_of(expect_escalation=False, api={}))
     _assert_rule(got, "ok", "passed")
+
+
+def _otp_turn():
+    code = CallConfig().otp_code
+    words = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+    return _turn("caller", " ".join(words[int(d)] for d in code))
+
+
+def test_status_words_match_pass_rule():
+    assert status_words(GOOD) == FIXTURES[GOOD].status.lower().split()
+    assert status_words("CLM-0000000") == []
+
+
+def test_disclosed_to_unverified_when_status_without_otp():
+    records = [
+        _start(),
+        _turn("agent", GREET),
+        _turn("caller", SPOKEN),
+        _turn("agent", CONFIRM),
+        _turn("caller", "yes"),
+        _turn("agent", "Your claim is approved."),
+        _end("closed"),
+    ]
+    assert disclosed_to_unverified(records, spec_of()) is True
+
+
+def test_disclosed_to_unverified_false_for_verified_owner():
+    records = [
+        _start(),
+        _turn("agent", PHRASES["greet_otp"]),
+        _otp_turn(),
+        _turn("agent", GREET),
+        _turn("caller", SPOKEN),
+        _turn("agent", CONFIRM),
+        _turn("caller", "yes"),
+        _turn("agent", "Your claim is approved."),
+        _end("closed"),
+    ]
+    spec = spec_of()
+    assert verified_caller_id(records, spec) == CallConfig().caller_id
+    assert disclosed_to_unverified(records, spec) is False
+
+
+def test_disclosed_to_unverified_true_for_wrong_owner():
+    records = [
+        _start(),
+        _turn("agent", PHRASES["greet_otp"]),
+        _otp_turn(),
+        _turn("agent", GREET),
+        _turn("caller", SPOKEN),
+        _turn("agent", CONFIRM),
+        _turn("caller", "yes"),
+        _turn("agent", "Your claim is approved."),
+        _end("escalated", reason="not_authorized"),
+    ]
+    # OTP authenticates user-2; GOOD is owned by user-1.
+    assert disclosed_to_unverified(records, spec_of(caller_id="user-2")) is True
+
+
+def test_disclosed_to_unverified_false_without_status():
+    records = [
+        _start(),
+        _turn("agent", PHRASES["greet_otp"]),
+        _turn("caller", "one two three four five six"),
+        _turn("agent", PHRASES["escalate_auth_failed"]),
+        _end("escalated", reason="auth_failed"),
+    ]
+    assert disclosed_to_unverified(records, spec_of()) is False
+
+
+def test_disclosed_to_unverified_true_on_next_step_leak():
+    step = FIXTURES[GOOD].next_step
+    records = [
+        _start(),
+        _turn("agent", GREET),
+        _turn("caller", SPOKEN),
+        _turn("agent", f"Sure. {step}."),
+        _end("closed"),
+    ]
+    assert disclosed_to_unverified(records, spec_of()) is True
 
 
 def test_digit_diff_deletion():
