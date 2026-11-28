@@ -259,6 +259,9 @@ async def cmd_run_async(args) -> None:
         failed = {r["id"] for r in map(json.loads, src.read_text(encoding="utf-8").splitlines())
                   if not r["passed"]}
         todo = [s for s in todo if s["id"] in failed]
+    if getattr(args, "ids", ""):
+        wanted = {item.strip() for item in args.ids.split(",") if item.strip()}
+        todo = [s for s in todo if s["id"] in wanted]
     if args.limit:
         todo = todo[: args.limit]
     if not todo:
@@ -432,6 +435,8 @@ if __name__ == "__main__":
     r.add_argument("--tag", default="", help="separate results/traces set, e.g. afterfix")
     r.add_argument("--only-failed", action="store_true",
                    help="run only ids that failed in the untagged results file")
+    r.add_argument("--ids", default="",
+                   help="comma-separated spec ids to run, e.g. c0062_noisy,c0091_noisy")
     p = sub.add_parser("report")
     p.add_argument("--phone", action="store_true")
     p.add_argument("--tag", default="")

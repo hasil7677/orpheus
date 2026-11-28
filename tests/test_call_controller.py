@@ -86,7 +86,10 @@ async def _speaker(orch, stop: asyncio.Event):
         orch.chunk_played()
 
 
-async def with_call(tmp_path, body, *, llm=None, **call_overrides):
+_OTP_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+
+
+async def with_call(tmp_path, body, *, llm=None, verify=True, **call_overrides):
     config = AppConfig()
     for k, v in call_overrides.items():
         setattr(config.call, k, v)
@@ -103,7 +106,10 @@ async def with_call(tmp_path, body, *, llm=None, **call_overrides):
     rec = CallRecorder(tmp_path / "calls", tmp_path / "handoffs", trace_id="t")
     ctrl = CallController(orch, llm or FakeLLM(), api, rec, config)
     ctrl.start()
-    await orch.current_task  # greeting
+    await orch.current_task  # code prompt
+    if verify:
+        code = config.call.otp_code
+        await say(orch, " ".join(_OTP_WORDS[int(d)] for d in code))
     try:
         await body(orch, ctrl, api, rec)
     finally:
@@ -297,3 +303,50 @@ async def test_greeting_has_no_response_latency(tmp_path):
         assert greet.get("response_ms") is None
 
     await with_call(tmp_path, body)
+
+
+async def test_other_owners_claim_does_not_call_the_api(tmp_path):
+    async def body(orch, ctrl, api, rec):
+        await say(orch, "C L M 4829173")
+        await say(orch, "yes")
+        assert ctrl.done.is_set()
+        assert api.calls == 0
+        assert ctrl.flow.lookup_allowed is False
+
+    records = await with_call(tmp_path, body, caller_id="user-2")
+    end = next(r for r in records if r["type"] == "call_end")
+    assert (end["outcome"], end["reason"]) == ("escalated", "not_authorized")
+    agent = " ".join(r["text"] for r in records if r["type"] == "turn" and r["speaker"] == "agent")
+    assert "approved" not in agent.lower()
+    assert "2,450" not in agent and "2450" not in agent
+
+
+async def test_false_barge_in_replays_the_opening_line_once(tmp_path):
+    async def body(orch, ctrl, api, rec):
+        ctrl._awaiting_caller = True
+        ctrl._greeting_replays = 0
+        orch.state = PipelineState.SPEAKING
+        orch._handle_barge_in()
+        await asyncio.sleep(0)
+        assert ctrl._greeting_replays == 1
+        task = orch.current_task
+        assert task is not None and not task.done()
+        await task
+        orch.state = PipelineState.SPEAKING
+        orch._handle_barge_in()
+        await asyncio.sleep(0)
+        assert ctrl._greeting_replays == 1
+
+    records = await with_call(tmp_path, body, verify=False, no_input_timeout_s=30)
+    assert len(kinds(records, "greeting_replay")) == 1
+
+
+async def test_no_caller_turn_records_no_input(tmp_path):
+    async def body(orch, ctrl, api, rec):
+        await asyncio.sleep(0.6)
+        assert ctrl.done.is_set()
+
+    records = await with_call(tmp_path, body, verify=False, no_input_timeout_s=0.3)
+    assert kinds(records, "no_input")
+    end = next(r for r in records if r["type"] == "call_end")
+    assert (end["outcome"], end["reason"]) == ("timeout", "no_input")

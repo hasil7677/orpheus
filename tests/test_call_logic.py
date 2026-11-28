@@ -172,10 +172,11 @@ def test_speak_digits_grouping():
 
 
 def test_phrases_render_and_cover_flow_keys():
-    for key in ("greet", "ask_claim", "reprompt_claim", "reprompt_slow", "confirm", "confirm_retry",
+    for key in ("greet_otp", "reprompt_otp", "greet", "ask_claim", "reprompt_claim", "reprompt_slow", "confirm", "confirm_retry",
                 "lookup_filler", "lookup_filler_retry", "not_found", "anything_else", "goodbye",
                 "escalate_caller_request", "escalate_slot_failed", "escalate_tool_failure",
-                "escalate_barge_ins", "answer_fallback"):
+                "escalate_barge_ins", "escalate_auth_failed", "escalate_not_authorized",
+                "answer_fallback"):
         assert key in PHRASES
     # The controller renders every template with str.format; none may break it.
     rec = FIXTURES[GOOD]
@@ -194,10 +195,25 @@ def make_flow(**kw) -> CallFlow:
     return CallFlow(CallConfig(**kw))
 
 
+_OTP_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+
+
+def speak_otp(code: str) -> str:
+    return " ".join(_OTP_WORDS[int(d)] for d in code)
+
+
+def verify(f: CallFlow) -> CallFlow:
+    """Pass the mock code. Tests that are not about identity start here."""
+    heard = f.on_utterance(speak_otp(f.cfg.otp_code), None, None)
+    assert heard.phrase_key == "greet" and f.state is CallState.COLLECT
+    assert f.verified_caller_id == f.cfg.caller_id
+    return f
+
+
 def collected(flow: CallFlow | None = None, **kw) -> CallFlow:
     f = flow or make_flow(**kw)
     f.start()
-    return f
+    return verify(f)
 
 
 def to_answer(f: CallFlow) -> CallFlow:
@@ -211,8 +227,9 @@ def to_answer(f: CallFlow) -> CallFlow:
 def test_start():
     f = make_flow()
     a = f.start()
-    assert (a.kind, a.phrase_key) == (ActionKind.SAY, "greet")
-    assert f.state is CallState.COLLECT
+    assert (a.kind, a.phrase_key) == (ActionKind.SAY, "greet_otp")
+    assert f.state is CallState.VERIFY
+    assert f.verified_caller_id is None and f.lookup_allowed is False
 
 
 def test_happy_path():
@@ -405,6 +422,7 @@ def test_human_request_escalates_from_any_state(setup):
     if setup != "greet":
         f.start()
     if setup in ("confirm", "lookup", "answer"):
+        verify(f)
         f.on_utterance("clm 4829173", -0.2, None)
     if setup in ("lookup", "answer"):
         f.on_utterance("yes", -0.2, None)
@@ -637,3 +655,49 @@ def test_digitless_preamble_is_forgiven_once():
     g.on_utterance("hello there", None, None)
     a = g.on_utterance("clm four eight", None, None)
     assert a.kind is ActionKind.SAY and g.slot_attempts == 1
+
+
+def test_wrong_owner_never_looks_up():
+    f = collected(caller_id="user-2")
+    f.on_utterance("clm 4829173", -0.2, None)
+    a = f.on_utterance("yes", -0.2, None)
+    assert a.kind is ActionKind.ESCALATE
+    assert a.reason is EscalationReason.NOT_AUTHORIZED
+    assert f.lookup_allowed is False
+    assert f.state is CallState.ESCALATE
+    assert a.data == {}
+    spoken = a.phrase_key
+    assert spoken == "escalate_not_authorized"
+    assert "approved" not in PHRASES[spoken].lower()
+    assert FIXTURES[GOOD].status.lower() not in PHRASES[spoken].lower()
+
+
+def test_unverified_yes_does_not_look_up():
+    f = make_flow()
+    f.state = CallState.CONFIRM
+    f.claim_number = GOOD
+    a = f.on_utterance("yes", None, None)
+    assert a.kind is ActionKind.ESCALATE
+    assert a.reason is EscalationReason.NOT_AUTHORIZED
+    assert f.lookup_allowed is False
+    assert "claim" not in a.data
+
+
+def test_otp_failure_never_reaches_collect():
+    f = make_flow()
+    f.start()
+    a = f.on_utterance("one two three four five six", None, None)
+    assert a.phrase_key == "reprompt_otp" and f.state is CallState.VERIFY
+    a = f.on_utterance("nope", None, None)
+    assert a.reason is EscalationReason.AUTH_FAILED
+    assert f.verified_caller_id is None
+    assert f.state is CallState.ESCALATE
+    assert f.lookup_allowed is False
+
+
+def test_unknown_claim_still_looks_up_after_otp():
+    f = collected()
+    f.on_utterance("clm 1111111", None, None)
+    a = f.on_utterance("yes", None, None)
+    assert a.kind is ActionKind.LOOKUP and a.data["claim"] == "CLM-1111111"
+    assert f.lookup_allowed is True

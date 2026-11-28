@@ -119,6 +119,10 @@ class CallConfig(BaseModel):
     claim_pattern: str = Field(default=r"^CLM-\d{7}$", description="Canonical claim number format")
     max_slot_attempts: int = Field(default=2, description="Failed claim-number attempts before escalating")
     max_barge_ins: int = Field(default=3, description="Barge-ins per call before escalating")
+    no_input_timeout_s: float = Field(
+        default=20.0,
+        description="End the call if no caller turn arrives. 0 disables the watch.",
+    )
     stt_confidence_floor: float = Field(
         default=-1.0,
         description=(
@@ -137,6 +141,13 @@ class CallConfig(BaseModel):
     api_failure_rate: float = Field(default=0.0, ge=0.0, le=1.0)
     api_down: bool = Field(default=False, description="Mock API never answers")
     api_seed: int = Field(default=0)
+
+    # Mock identity. The code is not sent anywhere. It is the stand-in for an
+    # OTP until a real provider exists. caller_id is who a matching code
+    # authenticates. Authorization still checks that id against the claim owner.
+    otp_code: str = Field(default="000000", description="Mock OTP. Not delivered to a phone.")
+    otp_max_attempts: int = Field(default=2, description="Wrong or empty codes before escalation")
+    caller_id: str = Field(default="user-1", description="Identity a matching mock OTP authenticates")
 
     calls_dir: str = Field(default="calls", description="Per-call JSONL transcripts (git-ignored)")
     handoffs_dir: str = Field(default="handoffs", description="Escalation handoff JSON (git-ignored)")

@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
-from call.claims_api import ClaimRecord
+from call.claims_api import OWNERS, ClaimRecord
 from call.intents import (
     asks_for_human,
     is_closing,
@@ -25,6 +25,7 @@ from config import CallConfig
 
 class CallState(Enum):
     GREET = "greet"
+    VERIFY = "verify"
     COLLECT = "collect"
     CONFIRM = "confirm"
     LOOKUP = "lookup"
@@ -35,6 +36,8 @@ class CallState(Enum):
 
 class EscalationReason(str, Enum):
     CALLER_REQUEST = "caller_request"
+    AUTH_FAILED = "auth_failed"
+    NOT_AUTHORIZED = "not_authorized"
     SLOT_FAILED = "slot_failed"
     TOOL_FAILURE = "tool_failure"
     REPEATED_BARGE_INS = "repeated_barge_ins"
@@ -93,6 +96,11 @@ class CallFlow:
         self.slot_attempts = 0
         self._preamble_forgiven = False
         self._confirm_reasks = 0
+        self._otp_attempts = 0
+        # Set only after the mock OTP matches. None means not authenticated.
+        self.verified_caller_id: str | None = None
+        # Set only by _authorize when this caller may hear this claim.
+        self.lookup_allowed = False
         self.barge_ins = 0
         self.reason: EscalationReason | None = None
         self.asked: list[str] = []
@@ -100,9 +108,9 @@ class CallFlow:
     # ------------------------------------------------------------------ entry
 
     def start(self) -> Action:
-        """Greeting (which already asks for the claim number) -> COLLECT."""
-        self.state = CallState.COLLECT
-        return Action(ActionKind.SAY, "greet")
+        """Ask for the mock code first. The claim greeting plays after it matches."""
+        self.state = CallState.VERIFY
+        return Action(ActionKind.SAY, "greet_otp")
 
     def on_utterance(
         self, text: str, stt_confidence: float | None, extracted_claim: str | None
@@ -115,6 +123,8 @@ class CallFlow:
                 EscalationReason.CALLER_REQUEST, "escalate_caller_request"
             )
 
+        if self.state is CallState.VERIFY:
+            return self._verify(text)
         if self.state in (CallState.GREET, CallState.COLLECT):
             return self._collect(text, stt_confidence, extracted_claim)
         if self.state is CallState.CONFIRM:
@@ -131,6 +141,8 @@ class CallFlow:
             return self._end()
         if self.state is CallState.CONFIRM:
             return self._unclear_confirm() or self._failed_attempt()
+        if self.state is CallState.VERIFY:
+            return self._otp_failed()
         if self.state in (CallState.GREET, CallState.COLLECT):
             return self._failed_attempt()
         if self.state is CallState.ANSWER:
@@ -151,6 +163,8 @@ class CallFlow:
             return Action(
                 ActionKind.SAY, "answer", {"claim": record, "followup": "anything_else"}
             )
+        if error == "not_authorized":
+            return self._escalate(EscalationReason.NOT_AUTHORIZED, "escalate_not_authorized")
         if error == "not_found":
             return self._failed_attempt(key="not_found")
         return self._escalate(EscalationReason.TOOL_FAILURE, "escalate_tool_failure")
@@ -166,6 +180,45 @@ class CallFlow:
         return None
 
     # ------------------------------------------------------------ state logic
+
+    def _otp_digits(self, text: str) -> str | None:
+        candidate = normalize_claim_number(text)
+        if candidate is None:
+            return None
+        return candidate.split("-", 1)[-1]
+
+    def _verify(self, text: str) -> Action:
+        heard = self._otp_digits(text)
+        if heard is not None and heard == self.cfg.otp_code and self.cfg.caller_id:
+            self.verified_caller_id = self.cfg.caller_id
+            self.state = CallState.COLLECT
+            return Action(ActionKind.SAY, "greet")
+        return self._otp_failed()
+
+    def _otp_failed(self) -> Action:
+        self._otp_attempts += 1
+        if self._otp_attempts >= self.cfg.otp_max_attempts:
+            return self._escalate(EscalationReason.AUTH_FAILED, "escalate_auth_failed")
+        return Action(ActionKind.SAY, "reprompt_otp")
+
+    def _authorize(self) -> Action:
+        """Lookup only if this authenticated caller owns the claim.
+
+        An unknown number (no owner row) may still be looked up, so the caller
+        can hear not-found. A known claim with a different owner, or a caller
+        who never passed the code, never becomes a LOOKUP action and never
+        carries a claim record.
+        """
+        self.lookup_allowed = False
+        claim = self.claim_number
+        owner = OWNERS.get(claim) if claim else None
+        if self.verified_caller_id is None or (
+            owner is not None and owner != self.verified_caller_id
+        ):
+            return self._escalate(EscalationReason.NOT_AUTHORIZED, "escalate_not_authorized")
+        self.lookup_allowed = True
+        self.state = CallState.LOOKUP
+        return Action(ActionKind.LOOKUP, None, {"claim": claim})
 
     def _collect(
         self, text: str, conf: float | None, extracted: str | None
@@ -187,8 +240,7 @@ class CallFlow:
         self, text: str, conf: float | None, extracted: str | None
     ) -> Action:
         if is_yes(text):
-            self.state = CallState.LOOKUP
-            return Action(ActionKind.LOOKUP, None, {"claim": self.claim_number})
+            return self._authorize()
 
         previous = self.claim_number
         fresh = self._pick_candidate(text, extracted)

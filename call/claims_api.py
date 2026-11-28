@@ -23,6 +23,9 @@ class ClaimRecord:
     adjuster: str
     next_step: str
     amount_approved: float | None = None
+    # Who may hear this claim. The call flow checks this before lookup.
+    # The mock does not prove identity by itself. OTP does that.
+    owner_id: str = "user-1"
 
 
 class ClaimNotFound(Exception):
@@ -51,6 +54,11 @@ FIXTURES: dict[str, ClaimRecord] = {
                     "No further action is needed", 1180.5),
     )
 }
+
+# Claim number -> owner. Unknown numbers are absent, which is not the same
+# as "owned by someone else": a missing claim may still be looked up so the
+# caller hears not-found. A known claim with a different owner must not.
+OWNERS: dict[str, str] = {number: rec.owner_id for number, rec in FIXTURES.items()}
 
 _NEVER_S = 3600.0  # "down" = longer than any caller or test will wait
 

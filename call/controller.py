@@ -68,6 +68,12 @@ class CallController:
         self._turn_t0 = 0.0
         self._first_audio_logged = True
         self._stt: dict = {}
+        # True until the first caller turn. A barge-in before that cancelled
+        # the opening line and used to leave the call waiting forever.
+        self._awaiting_caller = True
+        self._greeting_replays = 0
+        self._opening_phrase = "greet_otp"
+        self._no_input_task: asyncio.Task | None = None
 
     # ------------------------------------------------------------------ setup
 
@@ -104,6 +110,7 @@ class CallController:
         self._first_audio_logged = False
         self._stt = {}
         self.orch.current_task = asyncio.create_task(self._guarded(self._run(self.flow.start())))
+        self._arm_no_input()
 
     # ------------------------------------------------------------- turn entry
 
@@ -113,6 +120,7 @@ class CallController:
         self._first_audio_logged = False
         self._stt = {"stt_ms": stt_ms, "stt_confidence": stt_confidence,
                      "endpoint_ms": max(0.0, (now - self.orch.last_utterance_end_t) * 1000 - stt_ms)}
+        self._cancel_no_input()
         idx = self.rec.turn("caller", text, self.orch.last_utterance_start_t,
                             self.orch.last_utterance_end_t, stt_confidence=stt_confidence)
         self.rec.timing(idx, **self._stt)
@@ -158,6 +166,47 @@ class CallController:
             # Can't await in the audio loop. Stash it; the caller's interrupting
             # utterance still gets finalized and handle_turn picks this up first.
             self._pending_escalation = action
+            return
+        # The opener was cut off before anyone spoke. Replay it once.
+        # call_soon runs after _handle_barge_in cancels the current task,
+        # so the replay is not the task being cancelled.
+        if (
+            self._awaiting_caller
+            and self._greeting_replays < 1
+            and state is PipelineState.SPEAKING
+        ):
+            self._greeting_replays += 1
+            self.rec.event("greeting_replay", phrase=self._opening_phrase)
+            asyncio.get_running_loop().call_soon(self._schedule_greeting_replay)
+
+    def _schedule_greeting_replay(self) -> None:
+        if self._ended or not self._awaiting_caller:
+            return
+        self.orch.interrupt_speaker.clear()
+        action = Action(ActionKind.SAY, self._opening_phrase)
+        self.orch.current_task = asyncio.create_task(self._guarded(self._run(action)))
+
+    def _arm_no_input(self) -> None:
+        timeout = self.cfg.call.no_input_timeout_s
+        if timeout <= 0:
+            return
+        self._no_input_task = asyncio.create_task(self._no_input_watch(timeout))
+
+    async def _no_input_watch(self, timeout: float) -> None:
+        try:
+            await asyncio.sleep(timeout)
+        except asyncio.CancelledError:
+            return
+        if self._ended or not self._awaiting_caller:
+            return
+        self.rec.event("no_input", after_s=timeout)
+        await self._end("timeout", reason="no_input")
+
+    def _cancel_no_input(self) -> None:
+        self._awaiting_caller = False
+        task = self._no_input_task
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
 
     async def _guarded(self, coro) -> None:
         """Run a turn body; if the call is cancelled mid-flight, log what was lost."""
@@ -325,11 +374,17 @@ class CallController:
     async def _lookup(self, claim: str) -> tuple[ClaimRecord | None, str | None]:
         """Claims API call: filler at 1s, hard timeout at 5s, one retry, then fail.
 
-        Returns (record, None) or (None, "not_found" | "tool_failure").
+        Returns (record, None) or (None, "not_found" | "tool_failure" | "not_authorized").
         Cancellation (barge-in) propagates; the in-flight request is cancelled
         in the `finally`, so a caller who talks over the wait never leaves an
         orphaned request running.
+
+        lookup_allowed is set only by the flow after the owner check. A LOOKUP
+        action that skipped that check must not touch the API.
         """
+        if not self.flow.lookup_allowed:
+            self.rec.event("lookup_blocked", claim=claim)
+            return None, "not_authorized"
         cfg = self.cfg.call
         orch = self.orch
         orch.state = PipelineState.WAITING
@@ -408,6 +463,10 @@ class CallController:
         if self._ended:
             return
         self._ended = True
+        self._awaiting_caller = False
+        watcher = self._no_input_task
+        if watcher is not None and watcher is not asyncio.current_task() and not watcher.done():
+            watcher.cancel()
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self.orch.wait_playback_done(), _PLAYBACK_TIMEOUT_S)
         self.rec.end_call(outcome, **data)

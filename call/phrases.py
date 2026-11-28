@@ -9,6 +9,8 @@ controller renders with str.format, never put a literal brace in a template.
 from __future__ import annotations
 
 PHRASES: dict[str, str] = {
+    "greet_otp": "Thanks for calling claims. Please say the 6 digit code.",
+    "reprompt_otp": "That code didn't match. Please say the 6 digit code again.",
     "greet": "Thanks for calling claims. I can check the status of a claim for you. What's your claim number?",
     "ask_claim": "What's your claim number?",
     "reprompt_claim": "Sorry, I didn't catch that. Could you say the claim number again?",
@@ -25,6 +27,8 @@ PHRASES: dict[str, str] = {
     "escalate_slot_failed": "I'm having trouble with that number. Let me get you to a person who can help.",
     "escalate_tool_failure": "I'm sorry, our claims system isn't responding. Let me get you to a person.",
     "escalate_barge_ins": "I'm sorry, I keep talking over you. Let me get you to a person.",
+    "escalate_auth_failed": "I couldn't verify that code. Let me get you to a person.",
+    "escalate_not_authorized": "I can't share that claim. Let me get you to a person.",
     # Used when the LLM is unavailable. Formatted with ClaimRecord fields via
     # str.format(**asdict(record)), so it may only use fields that are never
     # None - the optional amount is added by answer_fallback_text() instead.
