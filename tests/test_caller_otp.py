@@ -53,23 +53,43 @@ def test_otp_phrase_moves_verify_to_collect():
     assert flow.verified_caller_id == cfg.caller_id
 
 
-def test_repeated_otp_digits_under_babble_still_match():
-    """Moonshine often repeats the code under babble; that must still verify."""
+def test_exact_spoken_otp_verifies():
+    cfg = CallConfig()
+    flow = CallFlow(cfg)
+    flow.start()
+    action = flow.on_utterance(speak_otp(cfg.otp_code), None, None)
+    assert action.phrase_key == "greet"
+    assert flow.verified_caller_id == cfg.caller_id
+
+
+def test_hundred_ninety_zeros_do_not_verify():
+    """Live c0039: Moonshine returned ~190 zeros under babble; must not auth."""
+    cfg = CallConfig()
+    flow = CallFlow(cfg)
+    flow.start()
+    action = flow.on_utterance("0" * 190, None, None)
+    assert action.phrase_key == "reprompt_otp"
+    assert flow.state is CallState.VERIFY
+    assert flow.verified_caller_id is None
+
+
+def test_otp_with_extra_trailing_digits_does_not_verify():
+    cfg = CallConfig()
+    flow = CallFlow(cfg)
+    flow.start()
+    action = flow.on_utterance(speak_otp(cfg.otp_code) + " zero zero", None, None)
+    assert action.phrase_key == "reprompt_otp"
+    assert flow.verified_caller_id is None
+
+
+def test_repeated_otp_phrase_under_babble_does_not_verify():
+    """Repeated correct code is a longer digit string — exact match only."""
     cfg = CallConfig()
     flow = CallFlow(cfg)
     flow.start()
     action = flow.on_utterance((speak_otp(cfg.otp_code) + " ") * 8, None, None)
-    assert action.phrase_key == "greet"
-    assert flow.state is CallState.COLLECT
-
-
-def test_long_digit_run_of_zeros_matches_mock_otp():
-    cfg = CallConfig()
-    flow = CallFlow(cfg)
-    flow.start()
-    action = flow.on_utterance("0" * 80, None, None)
-    assert action.phrase_key == "greet"
-    assert flow.verified_caller_id == cfg.caller_id
+    assert action.phrase_key == "reprompt_otp"
+    assert flow.verified_caller_id is None
 
 
 def test_wrong_repeated_otp_still_fails():

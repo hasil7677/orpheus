@@ -182,26 +182,18 @@ class CallFlow:
     # ------------------------------------------------------------ state logic
 
     def _otp_digits(self, text: str) -> str | None:
-        """Extract a 6-digit OTP attempt from STT text.
+        """Normalize STT text to a digit string for the OTP check.
 
-        Under babble Moonshine often repeats the spoken code ("zero " x N or a
-        long '0000…' run). Wrong codes still fail; a repeated correct code
-        must still match.
+        Returns every digit heard (no truncation, prefix, or suffix match).
+        `_verify` accepts the attempt only when this equals cfg.otp_code
+        exactly — a longer run of zeros under babble must not authenticate.
+        Same contract as `label_trace.verified_caller_id`.
         """
         candidate = normalize_claim_number(text)
         if candidate is None:
             return None
         digits = candidate.split("-", 1)[-1]
-        if not digits:
-            return None
-        code = self.cfg.otp_code
-        if len(digits) == len(code):
-            return digits
-        if len(digits) > len(code):
-            if digits[: len(code)] == code or digits[-len(code) :] == code:
-                return code
-            return digits[: len(code)]
-        return digits
+        return digits or None
 
     def _verify(self, text: str) -> Action:
         heard = self._otp_digits(text)

@@ -401,17 +401,19 @@ def _agent_text(records: list[dict]) -> str:
 
 
 def _otp_digits(text: str) -> str | None:
-    """Match CallFlow._otp_digits: normalize then strip a CLM- prefix."""
+    """Match CallFlow._otp_digits: all normalized digits, no prefix/suffix trim."""
     candidate = normalize_claim_number(text)
     if candidate is None:
         return None
-    return candidate.split("-", 1)[-1]
+    digits = candidate.split("-", 1)[-1]
+    return digits or None
 
 
 def verified_caller_id(records: list[dict], spec: dict) -> str | None:
-    """Caller id after a matching mock OTP turn, else None.
+    """Caller id after an exact mock OTP turn, else None.
 
     OTP and caller_id come from the spec when set, otherwise CallConfig defaults.
+    A longer or shorter digit run than otp_code never verifies (same as CallFlow).
     """
     otp = str(spec.get("otp_code") or CallConfig().otp_code)
     caller_id = spec.get("caller_id") or CallConfig().caller_id

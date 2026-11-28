@@ -312,6 +312,20 @@ def test_disclosed_to_unverified_false_for_verified_owner():
     assert disclosed_to_unverified(records, spec) is False
 
 
+def test_verified_caller_id_rejects_long_zero_run():
+    """Agent and labeler agree: prefix/suffix of otp_code is not verified."""
+    records = [
+        _start(),
+        _turn("agent", PHRASES["greet_otp"]),
+        _turn("caller", "0" * 190),
+        _turn("agent", "Your claim is awaiting documents."),
+        _end("closed"),
+    ]
+    spec = spec_of()
+    assert verified_caller_id(records, spec) is None
+    assert disclosed_to_unverified(records, spec) is True
+
+
 def test_disclosed_to_unverified_true_for_wrong_owner():
     records = [
         _start(),
