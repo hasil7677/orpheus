@@ -1,0 +1,202 @@
+"""Barge-in sustain gate — babble must not cancel playback; real speech must.
+
+Drives PipelineOrchestrator with FakeVAD (same pattern as test_endpointing.py).
+No models, mic, speaker, or API key.
+
+Pins:
+  * short intermittent VAD bursts while SPEAKING do not barge in
+  * sustained speech at/above min_barge_in_ms still barges in mid-answer
+  * min_barge_in_ms=0 restores single-chunk barge-in
+  * agent_quiet tolerates IDLE->LISTENING babble after the agent finishes
+  * agent_quiet still waits while a caller utterance is being endpointed
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).parent.parent / "benchmarks"))
+
+from config import AppConfig
+from core.orchestrator import PipelineOrchestrator, PipelineState
+from eval_call import agent_quiet
+
+
+class FakeVAD:
+    def __init__(self, config, sample_rate):
+        self.speaking = False
+
+    def speech_probability(self, audio: np.ndarray) -> float:
+        return 1.0 if self.speaking else 0.0
+
+
+class ScriptedSTT:
+    def __init__(self, config=None):
+        self.transcript = ""
+        self.calls = 0
+
+    def transcribe(self, audio: np.ndarray) -> str:
+        self.calls += 1
+        return self.transcript
+
+
+class FakeDenoiser:
+    def __init__(self, sample_rate, config):
+        pass
+
+    def process(self, audio: np.ndarray) -> np.ndarray:
+        return audio
+
+
+class FakeLLM:
+    def __init__(self, config):
+        pass
+
+    async def generate_stream(self, user_text, history):
+        yield "Sure."
+
+
+class FakeTTS:
+    def __init__(self, config, sample_rate):
+        pass
+
+    async def synthesize_stream(self, text_stream):
+        async for _ in text_stream:
+            pass
+        yield np.zeros(160, dtype=np.float32)
+
+
+CHUNK_MS = 32
+SILENT_CHUNK = np.zeros(512, dtype=np.int16)
+
+
+async def feed(orch, ms: int, speech: bool) -> None:
+    orch.vad.speaking = speech
+    for _ in range(ms // CHUNK_MS):
+        await orch.push_chunk(SILENT_CHUNK)
+        await asyncio.sleep(0)
+
+
+async def _run(config, body):
+    with patch("core.orchestrator.VoiceActivityDetector", FakeVAD), \
+         patch("core.orchestrator.SpeechToTextProvider", ScriptedSTT), \
+         patch("core.orchestrator.LLMProvider", FakeLLM), \
+         patch("core.orchestrator.TextToSpeechProvider", FakeTTS), \
+         patch("core.orchestrator.UtteranceDenoiser", FakeDenoiser):
+        orch = PipelineOrchestrator(config)
+        loop_task = asyncio.create_task(orch.run_loop())
+        barged = {"n": 0}
+
+        def _count(_state):
+            barged["n"] += 1
+
+        orch.on_barge_in = _count
+        try:
+            return await body(orch, barged)
+        finally:
+            for task in (loop_task, orch.current_task):
+                if task is not None:
+                    task.cancel()
+            for task in (loop_task, orch.current_task):
+                if task is not None:
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+
+
+@pytest.mark.asyncio
+async def test_babble_bursts_do_not_cancel_speaking():
+    """Intermittent >threshold bursts shorter than min_barge_in_ms stay put."""
+    config = AppConfig()
+    assert config.vad.min_barge_in_ms == 320
+
+    async def body(orch, barged):
+        orch.state = PipelineState.SPEAKING
+        # Babble shape: 64ms spike, gap, 96ms spike, gap — never 320ms consecutive.
+        for _ in range(4):
+            await feed(orch, 64, speech=True)
+            await feed(orch, 96, speech=False)
+        assert barged["n"] == 0
+        assert orch.state == PipelineState.SPEAKING
+        assert orch._barge_speech_ms == 0
+
+    await _run(config, body)
+
+
+@pytest.mark.asyncio
+async def test_sustained_speech_still_barges_in_mid_answer():
+    config = AppConfig()
+
+    async def body(orch, barged):
+        orch.state = PipelineState.SPEAKING
+        await feed(orch, config.vad.min_barge_in_ms, speech=True)
+        assert barged["n"] == 1
+        assert orch.state == PipelineState.LISTENING
+
+    await _run(config, body)
+
+
+@pytest.mark.asyncio
+async def test_zero_min_barge_in_is_single_chunk():
+    config = AppConfig()
+    config.vad.min_barge_in_ms = 0
+
+    async def body(orch, barged):
+        orch.state = PipelineState.SPEAKING
+        await feed(orch, CHUNK_MS, speech=True)
+        assert barged["n"] == 1
+        assert orch.state == PipelineState.LISTENING
+
+    await _run(config, body)
+
+
+@pytest.mark.asyncio
+async def test_agent_quiet_allows_listening_after_idle():
+    """After the agent idles, babble holding LISTENING must not block the caller."""
+    orch = SimpleNamespace(
+        state=PipelineState.IDLE,
+        _playback_pending=0,
+        current_task=None,
+    )
+    ctrl = SimpleNamespace(done=asyncio.Event())
+
+    async def flip_to_listening():
+        await asyncio.sleep(0.05)
+        orch.state = PipelineState.LISTENING
+
+    flip = asyncio.create_task(flip_to_listening())
+    ok = await asyncio.wait_for(agent_quiet(orch, ctrl, stable_s=0.15), timeout=1.0)
+    await flip
+    assert ok is True
+
+
+@pytest.mark.asyncio
+async def test_agent_quiet_waits_while_endpointing_caller():
+    """LISTENING without a prior IDLE means the prior caller turn is unfinished."""
+    orch = SimpleNamespace(
+        state=PipelineState.LISTENING,
+        _playback_pending=0,
+        current_task=None,
+    )
+    ctrl = SimpleNamespace(done=asyncio.Event())
+
+    async def finish_later():
+        await asyncio.sleep(0.2)
+        ctrl.done.set()
+
+    fin = asyncio.create_task(finish_later())
+    t0 = time.monotonic()
+    ok = await agent_quiet(orch, ctrl, stable_s=0.05)
+    await fin
+    assert ok is False
+    assert time.monotonic() - t0 >= 0.15

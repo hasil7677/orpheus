@@ -230,6 +230,7 @@ def reset_orchestrator(orch) -> None:
     orch.state = PipelineState.IDLE
     orch.utterance_buffer = []
     orch.silence_ms = 0
+    orch._barge_speech_ms = 0
     orch.current_task = None
     orch.conversation_history.clear()
     orch._reset_endpoint_gate()
@@ -242,18 +243,36 @@ def reset_orchestrator(orch) -> None:
 
 
 async def agent_quiet(orch, ctrl, stable_s: float = 0.35) -> bool:
-    """True once the agent has finished its turn and stopped playing audio."""
+    """True once the agent has finished its turn and stopped playing audio.
+
+    Continuous babble can flip IDLE -> LISTENING within one chunk, so requiring
+    a stable IDLE window starves the scripted caller. Once we have seen IDLE
+    after the agent stopped working, LISTENING from noise still counts as quiet.
+    LISTENING without a prior IDLE means the caller's previous utterance is
+    still being endpointed — keep waiting.
+    """
     since = None
+    saw_agent_idle = False
     while not ctrl.done.is_set():
         task = orch.current_task
-        idle = (orch.state == PipelineState.IDLE and orch._playback_pending == 0
-                and (task is None or task.done()))
-        if idle:
-            since = since or time.monotonic()
-            if time.monotonic() - since >= stable_s:
-                return True
-        else:
+        agent_busy = (
+            orch.state in (PipelineState.THINKING, PipelineState.SPEAKING,
+                          PipelineState.WAITING)
+            or orch._playback_pending > 0
+            or (task is not None and not task.done())
+        )
+        if agent_busy:
+            saw_agent_idle = False
             since = None
+        else:
+            if orch.state == PipelineState.IDLE:
+                saw_agent_idle = True
+            if saw_agent_idle:
+                since = since or time.monotonic()
+                if time.monotonic() - since >= stable_s:
+                    return True
+            else:
+                since = None
         await asyncio.sleep(0.03)
     return False
 

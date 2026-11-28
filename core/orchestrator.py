@@ -124,6 +124,9 @@ class PipelineOrchestrator:
 
         self.utterance_buffer: list[np.ndarray] = []
         self.silence_ms = 0
+        # Consecutive speech while SPEAKING/WAITING. Reset on any silent chunk.
+        # Barge-in fires only once this reaches vad.min_barge_in_ms.
+        self._barge_speech_ms = 0
         self.conversation_history: list[dict] = []
 
         # Endpoint-gate state, shared by both non-fixed modes (endpoint_mode
@@ -172,6 +175,7 @@ class PipelineOrchestrator:
 
     async def _handle_state_transition(self, chunk: np.ndarray, is_speech: bool) -> None:
         if self.state == PipelineState.IDLE:
+            self._barge_speech_ms = 0
             if is_speech:
                 self.state = PipelineState.LISTENING
                 self.utterance_buffer = [chunk]
@@ -197,11 +201,16 @@ class PipelineOrchestrator:
 
         elif self.state in (PipelineState.SPEAKING, PipelineState.WAITING):
             if is_speech:
-                self._handle_barge_in()
-                self.state = PipelineState.LISTENING
-                self.utterance_buffer = [chunk]
-                self.silence_ms = 0
-                self._reset_endpoint_gate()
+                self._barge_speech_ms += self.config.audio.chunk_ms
+                if self._barge_speech_ms >= self.config.vad.min_barge_in_ms:
+                    self._barge_speech_ms = 0
+                    self._handle_barge_in()
+                    self.state = PipelineState.LISTENING
+                    self.utterance_buffer = [chunk]
+                    self.silence_ms = 0
+                    self._reset_endpoint_gate()
+            else:
+                self._barge_speech_ms = 0
 
     def _reset_endpoint_gate(self) -> None:
         """Abandon any in-flight turn-complete check and re-arm the floor."""
@@ -433,10 +442,12 @@ class PipelineOrchestrator:
                     first_audio_timed["done"] = True
                     t3 = time.monotonic()
                     print(f"  [TTS TTFA {1000 * (t3 - t_llm_start):.0f}ms]")
+                    self._barge_speech_ms = 0
                     self.state = PipelineState.SPEAKING
                 polished = self.tts_postprocessor.process(audio_chunk)
                 await self.enqueue_audio(polished)
 
+            self._barge_speech_ms = 0
             self.state = PipelineState.IDLE
 
         except asyncio.CancelledError:

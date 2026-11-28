@@ -19,6 +19,16 @@ class VADConfig(BaseModel):
     threshold: float = Field(default=0.5, ge=0.0, le=1.0, description="Speech probability threshold")
     silence_timeout_ms: int = Field(default=650, description="Consecutive silence before cutting utterance")
     min_speech_ms: int = Field(default=250, description="Minimum duration to be considered valid speech")
+    min_barge_in_ms: int = Field(
+        default=320,
+        ge=0,
+        description=(
+            "Consecutive speech required while SPEAKING/WAITING before a barge-in "
+            "cancels playback. 0 restores single-chunk barge-in. Default 320ms "
+            "(10 x 32ms chunks) ignores brief VAD spikes from babble/noise while "
+            "still letting a real caller talk over the agent."
+        ),
+    )
 
     endpoint_mode: Literal["fixed", "punctuation", "turn_detector"] = Field(
         default="fixed",

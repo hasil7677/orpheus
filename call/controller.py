@@ -288,6 +288,7 @@ class CallController:
                 if first:
                     first = False
                     orch.interrupt_speaker.clear()
+                    orch._barge_speech_ms = 0
                     orch.state = PipelineState.SPEAKING
                     self._log_first_audio(t_start)
                 if cached is None:
@@ -303,6 +304,7 @@ class CallController:
             self.rec.turn("agent", spoken, t_start, time.monotonic(),
                           interrupted=interrupted or None)
             if not interrupted:
+                orch._barge_speech_ms = 0
                 orch.state = PipelineState.IDLE
         return spoken
 
@@ -387,6 +389,7 @@ class CallController:
             return None, "not_authorized"
         cfg = self.cfg.call
         orch = self.orch
+        orch._barge_speech_ms = 0
         orch.state = PipelineState.WAITING
         t_all = time.monotonic()
         try:
@@ -394,6 +397,7 @@ class CallController:
                 if attempt:
                     self.rec.event("retry", attempt=attempt)
                     await self._play(PHRASES["lookup_filler_retry"])
+                    orch._barge_speech_ms = 0
                     orch.state = PipelineState.WAITING
                 task = asyncio.create_task(self.api.get_claim(claim))
                 try:
@@ -439,6 +443,7 @@ class CallController:
         self._log_first_audio(t_start)
         self.rec.turn("agent", text, t_start, time.monotonic(), filler=True)
         # Stay barge-in capable; nothing else is playing, so WAITING it is.
+        self.orch._barge_speech_ms = 0
         self.orch.state = PipelineState.WAITING
 
     # ------------------------------------------------------ escalation / end
