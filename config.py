@@ -29,6 +29,16 @@ class VADConfig(BaseModel):
             "still letting a real caller talk over the agent."
         ),
     )
+    barge_energy_margin_db: float = Field(
+        default=3.0,
+        description=(
+            "While SPEAKING/WAITING, a VAD-positive chunk only counts toward "
+            "min_barge_in_ms if its RMS is at least this many dB above the "
+            "rolling noise-floor estimate. Continuous babble is speech-like to "
+            "Silero (prob~0.98) but sits at the ambient floor; a real talk-over "
+            "adds energy on top. <=0 disables the energy gate (VAD-only)."
+        ),
+    )
     max_listen_ms: int = Field(
         default=8000,
         ge=0,

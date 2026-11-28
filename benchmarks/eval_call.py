@@ -232,6 +232,7 @@ def reset_orchestrator(orch) -> None:
     orch.utterance_buffer = []
     orch.silence_ms = 0
     orch._barge_speech_ms = 0
+    orch._noise_floor_rms = 0.0
     orch.current_task = None
     orch.conversation_history.clear()
     orch._reset_endpoint_gate()

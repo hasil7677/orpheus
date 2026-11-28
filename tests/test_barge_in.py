@@ -7,6 +7,8 @@ Pins:
   * short intermittent VAD bursts while SPEAKING do not barge in
   * sustained speech at/above min_barge_in_ms still barges in mid-answer
   * min_barge_in_ms=0 restores single-chunk barge-in
+  * ambient-level VAD (babble bed) does not barge once the noise floor is set
+  * speech louder than the noise floor still barges in mid-answer
   * agent_quiet tolerates IDLE->LISTENING babble after the agent finishes
   * agent_quiet allows LISTENING after a busy agent turn (false barge-in)
   * agent_quiet still waits while a caller utterance is being endpointed
@@ -81,12 +83,21 @@ class FakeTTS:
 
 CHUNK_MS = 32
 SILENT_CHUNK = np.zeros(512, dtype=np.int16)
+SR = 16000
+N = 512
 
 
-async def feed(orch, ms: int, speech: bool) -> None:
+def tone_chunk(amp: float, freq: float = 400.0) -> np.ndarray:
+    """Int16 sine; survives DC-remove + high-pass in the preprocessor."""
+    t = np.arange(N, dtype=np.float64) / SR
+    return (amp * np.sin(2 * np.pi * freq * t) * 32767.0).astype(np.int16)
+
+
+async def feed(orch, ms: int, speech: bool, chunk: np.ndarray | None = None) -> None:
     orch.vad.speaking = speech
+    payload = SILENT_CHUNK if chunk is None else chunk
     for _ in range(ms // CHUNK_MS):
-        await orch.push_chunk(SILENT_CHUNK)
+        await orch.push_chunk(payload)
         await asyncio.sleep(0)
 
 
@@ -144,6 +155,45 @@ async def test_sustained_speech_still_barges_in_mid_answer():
     async def body(orch, barged):
         orch.state = PipelineState.SPEAKING
         await feed(orch, config.vad.min_barge_in_ms, speech=True)
+        assert barged["n"] == 1
+        assert orch.state == PipelineState.LISTENING
+
+    await _run(config, body)
+
+
+@pytest.mark.asyncio
+async def test_ambient_energy_vad_does_not_barge_in():
+    """Babble bed: VAD-positive at the noise floor must not cancel the agent."""
+    config = AppConfig()
+    assert config.vad.barge_energy_margin_db == 3.0
+    babble = tone_chunk(0.05)
+
+    async def body(orch, barged):
+        # Establish the rolling floor on ambient-level energy.
+        orch.state = PipelineState.IDLE
+        await feed(orch, 640, speech=False, chunk=babble)
+        assert orch._noise_floor_rms > 1e-4
+        orch.state = PipelineState.SPEAKING
+        await feed(orch, config.vad.min_barge_in_ms * 2, speech=True, chunk=babble)
+        assert barged["n"] == 0
+        assert orch.state == PipelineState.SPEAKING
+
+    await _run(config, body)
+
+
+@pytest.mark.asyncio
+async def test_louder_than_floor_still_barges_in():
+    """Real talk-over: energy above the babble floor must still interrupt."""
+    config = AppConfig()
+    babble = tone_chunk(0.05)
+    # ~9.5 dB above babble amp — clears the 3 dB margin with headroom.
+    loud = tone_chunk(0.15)
+
+    async def body(orch, barged):
+        orch.state = PipelineState.IDLE
+        await feed(orch, 640, speech=False, chunk=babble)
+        orch.state = PipelineState.SPEAKING
+        await feed(orch, config.vad.min_barge_in_ms, speech=True, chunk=loud)
         assert barged["n"] == 1
         assert orch.state == PipelineState.LISTENING
 

@@ -26,6 +26,9 @@ _TURN_END = re.compile(r"[.!?][\"'’”)\]]*\s*$")
 # trailing off mid-thought — the one case where a terminal '.' means the
 # opposite of "done".
 _TRAILING_OFF = re.compile(r"(\.\.\.|…)[\"'’”)\]]*\s*$")
+# Preprocessed float32 chunks below this RMS are treated as silence for the
+# barge energy gate (clean room → fall back to VAD-only).
+_NOISE_FLOOR_EPS = 1e-4
 
 
 def looks_like_end_of_turn(transcript: str) -> bool:
@@ -127,6 +130,8 @@ class PipelineOrchestrator:
         # Consecutive speech while SPEAKING/WAITING. Reset on any silent chunk.
         # Barge-in fires only once this reaches vad.min_barge_in_ms.
         self._barge_speech_ms = 0
+        # Rolling ambient RMS for the barge energy gate. Updated every chunk.
+        self._noise_floor_rms = 0.0
         self.conversation_history: list[dict] = []
 
         # Endpoint-gate state, shared by both non-fixed modes (endpoint_mode
@@ -156,11 +161,49 @@ class PipelineOrchestrator:
                 pass
         await self.mic_queue.put(raw_chunk)
 
+    @staticmethod
+    def _chunk_rms(chunk: np.ndarray) -> float:
+        if chunk.size == 0:
+            return 0.0
+        x = chunk.astype(np.float64, copy=False)
+        return float(np.sqrt(np.mean(x * x)))
+
+    def _update_noise_floor(self, rms: float) -> None:
+        """Track ambient level: rise slowly, fall faster."""
+        floor = self._noise_floor_rms
+        if floor <= 0.0:
+            self._noise_floor_rms = rms
+            return
+        if rms < floor:
+            self._noise_floor_rms = 0.90 * floor + 0.10 * rms
+        else:
+            # Slow rise so continuous babble becomes the floor without a
+            # talk-over instantly rewriting it.
+            self._noise_floor_rms = 0.995 * floor + 0.005 * rms
+
+    def _barge_loud_enough(self, rms: float) -> bool:
+        """True when this chunk is loud enough vs ambient to count as barge speech.
+
+        Babble alone is VAD-positive but sits at the noise floor (ORP-12 traces:
+        mid-call barges with only the continuous babble bed on the mic). A real
+        caller adds energy on top of that bed. Clean-room silence (no floor yet)
+        falls back to VAD-only so existing barge behaviour is unchanged.
+        """
+        margin = self.config.vad.barge_energy_margin_db
+        if margin <= 0:
+            return True
+        floor = self._noise_floor_rms
+        if floor < _NOISE_FLOOR_EPS:
+            return True
+        return rms >= floor * (10.0 ** (margin / 20.0))
+
     async def run_loop(self) -> None:
         debug_counter = 0
         while True:
             raw_chunk = await self.mic_queue.get()
             clean_chunk = self.preprocessor.process_chunk(raw_chunk)
+            rms = self._chunk_rms(clean_chunk)
+            self._update_noise_floor(rms)
             prob = self.vad.speech_probability(clean_chunk)
             is_speech = prob > self.config.vad.threshold
 
@@ -171,9 +214,11 @@ class PipelineOrchestrator:
             else:
                 debug_counter = 0
 
-            await self._handle_state_transition(clean_chunk, is_speech)
+            await self._handle_state_transition(clean_chunk, is_speech, rms)
 
-    async def _handle_state_transition(self, chunk: np.ndarray, is_speech: bool) -> None:
+    async def _handle_state_transition(
+        self, chunk: np.ndarray, is_speech: bool, rms: float = 0.0
+    ) -> None:
         if self.state == PipelineState.IDLE:
             self._barge_speech_ms = 0
             if is_speech:
@@ -216,7 +261,9 @@ class PipelineOrchestrator:
                     await self._advance_endpoint_gate()
 
         elif self.state in (PipelineState.SPEAKING, PipelineState.WAITING):
-            if is_speech:
+            # VAD alone is not enough under babble: require energy above the
+            # rolling floor for consecutive min_barge_in_ms (see _barge_loud_enough).
+            if is_speech and self._barge_loud_enough(rms):
                 self._barge_speech_ms += self.config.audio.chunk_ms
                 if self._barge_speech_ms >= self.config.vad.min_barge_in_ms:
                     self._barge_speech_ms = 0
