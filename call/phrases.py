@@ -16,7 +16,7 @@ PHRASES: dict[str, str] = {
     "reprompt_claim": "Sorry, I didn't catch that. Could you say the claim number again?",
     "reprompt_slow": "Sorry. Could you read the digits slowly, one at a time?",
     "confirm": "I heard C L M, {digits_spoken}. Is that right?",
-    "confirm_retry": "I'm not sure I heard that clearly. Was it C L M, {digits_spoken}?",
+    "confirm_retry": "Please say yes or no. Was it C L M, {digits_spoken}?",
     "lookup_filler": "One moment while I pull that up.",
     "lookup_filler_retry": "Still working on it. Thanks for your patience.",
     "not_found": "I couldn't find that claim. Could you read the number again?",

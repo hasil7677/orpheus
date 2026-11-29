@@ -79,6 +79,8 @@ def test_validate_claim_number(cand, ok):
 @pytest.mark.parametrize("text", [
     "yes", "yeah that's right", "Yep.", "correct", "that's correct", "yeah, that is right",
     "uh yes please", "sure", "absolutely",
+    # Short Moonshine garbles / near-misses at CONFIRM (ORP-16).
+    "A recti.", "recti", "ye", "yah", "rite",
 ])
 def test_is_yes(text):
     assert is_yes(text) and not is_no(text)
@@ -87,6 +89,7 @@ def test_is_yes(text):
 @pytest.mark.parametrize("text", [
     "no", "nope", "No, that's wrong", "that's not right", "that's incorrect", "nah",
     "no that's not it",
+    "naw", "nop",
 ])
 def test_is_no(text):
     assert is_no(text) and not is_yes(text)
@@ -94,6 +97,8 @@ def test_is_no(text):
 
 @pytest.mark.parametrize("text", [
     "yes... no wait", "yeah no that's wrong", "yes that's right, no actually it isn't",
+    # Fuzzy yes must never beat a real no.
+    "no recti", "naw that's right", "ye no",
 ])
 def test_no_beats_yes(text):
     assert is_no(text) and not is_yes(text)
@@ -101,6 +106,8 @@ def test_no_beats_yes(text):
 
 @pytest.mark.parametrize("text", [
     "", "um", "I'm not sure", "what was that", "the weather is nice", "no problem",
+    # Must stay unclassifiable: real "no" neighbour, long garbage, morphology.
+    "know", "Act.", "Proractor.", "Correcting.", "hmm what",
 ])
 def test_neither_yes_nor_no(text):
     # "no problem" is agreement-flavoured chatter, not a refusal.
@@ -331,10 +338,26 @@ def test_garbled_yes_then_real_yes_goes_to_lookup():
     assert a.kind is ActionKind.LOOKUP and a.data["claim"] == "CLM-4829173"
 
 
+def test_moonshine_recti_garble_counts_as_yes_at_confirm():
+    # Live corpus c0002: STT returns "A recti." for "correct" / "yes that's right".
+    f = collected()
+    f.on_utterance("clm 4829173", None, None)
+    a = f.on_utterance("A recti.", None, None)
+    assert a.kind is ActionKind.LOOKUP and a.data["claim"] == "CLM-4829173"
+
+
+def test_fuzzy_no_at_confirm_still_rejects():
+    f = collected(max_slot_attempts=3)
+    f.on_utterance("clm 4829173", None, None)
+    a = f.on_utterance("naw", None, None)
+    assert a.phrase_key == "reprompt_claim"
+    assert f.state is CallState.COLLECT and f.slot_attempts == 1 and f.claim_number is None
+
+
 def test_unclear_reply_is_never_treated_as_yes():
     f = collected()
     f.on_utterance("clm 4829173", None, None)
-    for text in ("Act.", "Proractor.", "Correcting.", "hmm what"):
+    for text in ("Act.", "Proractor.", "Correcting.", "hmm what", "know"):
         a = f.on_utterance(text, None, None)
         assert a.kind is not ActionKind.LOOKUP
         assert f.state is not CallState.LOOKUP
