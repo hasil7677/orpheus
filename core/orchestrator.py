@@ -3,6 +3,7 @@ import re
 import threading
 import time
 from enum import Enum, auto
+from typing import Awaitable, Callable
 
 import numpy as np
 
@@ -25,6 +26,9 @@ _TURN_END = re.compile(r"[.!?][\"'’”)\]]*\s*$")
 # trailing off mid-thought — the one case where a terminal '.' means the
 # opposite of "done".
 _TRAILING_OFF = re.compile(r"(\.\.\.|…)[\"'’”)\]]*\s*$")
+# Preprocessed float32 chunks below this RMS are treated as silence for the
+# barge energy gate (clean room → fall back to VAD-only).
+_NOISE_FLOOR_EPS = 1e-4
 
 
 def looks_like_end_of_turn(transcript: str) -> bool:
@@ -46,6 +50,15 @@ class PipelineState(Enum):
     LISTENING = auto()
     THINKING = auto()
     SPEAKING = auto()
+    # Call mode only: a tool call (e.g. the claims lookup) is in flight and
+    # nothing is playing. Unlike THINKING it is barge-in capable, so a caller
+    # who talks during a slow API wait cancels the pending work instead of
+    # being silently ignored. The plain pipeline never enters it.
+    WAITING = auto()
+
+
+# (transcript, stt_ms, stt_confidence) -> None. See PipelineOrchestrator.turn_handler.
+TurnHandler = Callable[[str, float, "float | None"], Awaitable[None]]
 
 
 class PipelineOrchestrator:
@@ -73,6 +86,29 @@ class PipelineOrchestrator:
         # actually cut off a chunk that's already mid-playback.
         self.interrupt_speaker = threading.Event()
 
+        # Call-mode extension points. All default to None/unused, in which
+        # case every code path below is identical to the plain pipeline.
+        #   turn_handler: replaces the LLM->TTS stage of _process_utterance.
+        #     It receives the finished transcript (possibly empty - an empty
+        #     transcript is a failed attempt in call mode) and owns state
+        #     transitions while it runs.
+        #   on_barge_in: called synchronously from _handle_barge_in, before
+        #     the in-flight task is cancelled, so the call log can timestamp it.
+        self.turn_handler: TurnHandler | None = None
+        self.on_barge_in: Callable[[PipelineState], None] | None = None
+        # Monotonic time the caller actually stopped talking for the last
+        # finalized utterance (finalize time minus the endpointing silence).
+        self.last_utterance_end_t: float = 0.0
+        self.last_utterance_start_t: float = 0.0
+
+        # Playback accounting. _process_utterance goes IDLE as soon as TTS has
+        # *synthesized* everything, which is well before it has *played*; a
+        # call that hangs up after its closing line needs the real finish time.
+        # The speaker thread reports each chunk via chunk_played().
+        self._playback_pending = 0
+        self._playback_idle = asyncio.Event()
+        self._playback_idle.set()
+
         print("Loading models...")
         self.preprocessor = AudioPreprocessor(config.audio, config.processing)
         self.vad = VoiceActivityDetector(config.vad, config.audio.sample_rate)
@@ -91,6 +127,11 @@ class PipelineOrchestrator:
 
         self.utterance_buffer: list[np.ndarray] = []
         self.silence_ms = 0
+        # Consecutive speech while SPEAKING/WAITING. Reset on any silent chunk.
+        # Barge-in fires only once this reaches vad.min_barge_in_ms.
+        self._barge_speech_ms = 0
+        # Rolling ambient RMS for the barge energy gate. Updated every chunk.
+        self._noise_floor_rms = 0.0
         self.conversation_history: list[dict] = []
 
         # Endpoint-gate state, shared by both non-fixed modes (endpoint_mode
@@ -120,11 +161,53 @@ class PipelineOrchestrator:
                 pass
         await self.mic_queue.put(raw_chunk)
 
+    @staticmethod
+    def _chunk_rms(chunk: np.ndarray) -> float:
+        if chunk.size == 0:
+            return 0.0
+        x = chunk.astype(np.float64, copy=False)
+        return float(np.sqrt(np.mean(x * x)))
+
+    def _update_noise_floor(self, rms: float) -> None:
+        """Track ambient level with slow rise and slow fall.
+
+        Fast downward adapt (ORP-13 first live run) let quiet valleys in babble
+        pull the floor down after a loud caller turn; normal babble peaks then
+        cleared the barge margin for sustained stretches (c0102 mid-call).
+        Keep both directions slow so the floor holds the ambient bed.
+        """
+        floor = self._noise_floor_rms
+        if floor <= 0.0:
+            self._noise_floor_rms = rms
+            return
+        if rms < floor:
+            self._noise_floor_rms = 0.995 * floor + 0.005 * rms
+        else:
+            self._noise_floor_rms = 0.998 * floor + 0.002 * rms
+
+    def _barge_loud_enough(self, rms: float) -> bool:
+        """True when this chunk is loud enough vs ambient to count as barge speech.
+
+        Babble alone is VAD-positive but sits at the noise floor (ORP-12 traces:
+        mid-call barges with only the continuous babble bed on the mic). A real
+        caller adds energy on top of that bed. Clean-room silence (no floor yet)
+        falls back to VAD-only so existing barge behaviour is unchanged.
+        """
+        margin = self.config.vad.barge_energy_margin_db
+        if margin <= 0:
+            return True
+        floor = self._noise_floor_rms
+        if floor < _NOISE_FLOOR_EPS:
+            return True
+        return rms >= floor * (10.0 ** (margin / 20.0))
+
     async def run_loop(self) -> None:
         debug_counter = 0
         while True:
             raw_chunk = await self.mic_queue.get()
             clean_chunk = self.preprocessor.process_chunk(raw_chunk)
+            rms = self._chunk_rms(clean_chunk)
+            self._update_noise_floor(rms)
             prob = self.vad.speech_probability(clean_chunk)
             is_speech = prob > self.config.vad.threshold
 
@@ -135,10 +218,13 @@ class PipelineOrchestrator:
             else:
                 debug_counter = 0
 
-            await self._handle_state_transition(clean_chunk, is_speech)
+            await self._handle_state_transition(clean_chunk, is_speech, rms)
 
-    async def _handle_state_transition(self, chunk: np.ndarray, is_speech: bool) -> None:
+    async def _handle_state_transition(
+        self, chunk: np.ndarray, is_speech: bool, rms: float = 0.0
+    ) -> None:
         if self.state == PipelineState.IDLE:
+            self._barge_speech_ms = 0
             if is_speech:
                 self.state = PipelineState.LISTENING
                 self.utterance_buffer = [chunk]
@@ -148,6 +234,22 @@ class PipelineOrchestrator:
 
         elif self.state == PipelineState.LISTENING:
             self.utterance_buffer.append(chunk)
+            # Continuous voiced noise (babble) never accrues silence_timeout, so
+            # without a cap a false barge-in leaves the pipeline LISTENING
+            # forever and the caller never gets a turn. Discard at the cap
+            # (do not STT): force-finalizing pure babble burns OTP attempts on
+            # hallucinated digits. Eval harness commit_caller_utterance still
+            # finalizes after a real scripted clip.
+            cap = self.config.vad.max_listen_ms
+            if cap > 0:
+                total_ms = len(self.utterance_buffer) * self.config.audio.chunk_ms
+                if total_ms >= cap:
+                    print(f"  [LISTEN cap {total_ms}ms] discarding unbroken speech")
+                    self.utterance_buffer = []
+                    self.silence_ms = 0
+                    self._reset_endpoint_gate()
+                    self.state = PipelineState.IDLE
+                    return
             if is_speech:
                 # Rolling reset: one voiced chunk puts the whole endpointing
                 # decision back to zero, so breaths and filler never
@@ -162,13 +264,20 @@ class PipelineOrchestrator:
                 else:
                     await self._advance_endpoint_gate()
 
-        elif self.state == PipelineState.SPEAKING:
-            if is_speech:
-                self._handle_barge_in()
-                self.state = PipelineState.LISTENING
-                self.utterance_buffer = [chunk]
-                self.silence_ms = 0
-                self._reset_endpoint_gate()
+        elif self.state in (PipelineState.SPEAKING, PipelineState.WAITING):
+            # VAD alone is not enough under babble: require energy above the
+            # rolling floor for consecutive min_barge_in_ms (see _barge_loud_enough).
+            if is_speech and self._barge_loud_enough(rms):
+                self._barge_speech_ms += self.config.audio.chunk_ms
+                if self._barge_speech_ms >= self.config.vad.min_barge_in_ms:
+                    self._barge_speech_ms = 0
+                    self._handle_barge_in()
+                    self.state = PipelineState.LISTENING
+                    self.utterance_buffer = [chunk]
+                    self.silence_ms = 0
+                    self._reset_endpoint_gate()
+            else:
+                self._barge_speech_ms = 0
 
     def _reset_endpoint_gate(self) -> None:
         """Abandon any in-flight turn-complete check and re-arm the floor."""
@@ -284,6 +393,10 @@ class PipelineOrchestrator:
         with self._stt_lock:
             return self.stt.transcribe(audio)
 
+    def _locked_transcribe_scored(self, audio: np.ndarray):
+        with self._stt_lock:
+            return self.stt.transcribe_scored(audio)
+
     async def _finalize_utterance(self, transcript: str | None = None,
                                   stt_ms: float = 0.0) -> None:
         """Close the utterance and hand it off.
@@ -293,6 +406,9 @@ class PipelineOrchestrator:
         repeated, and `stt_ms` is what that transcription actually cost.
         """
         total_ms = len(self.utterance_buffer) * self.config.audio.chunk_ms
+        now = time.monotonic()
+        self.last_utterance_end_t = now - self.silence_ms / 1000.0
+        self.last_utterance_start_t = now - total_ms / 1000.0
         buffer = self.utterance_buffer
         self.utterance_buffer = []
 
@@ -306,8 +422,28 @@ class PipelineOrchestrator:
             self._process_utterance(audio_data, transcript, stt_ms)
         )
 
+    async def enqueue_audio(self, chunk: np.ndarray) -> None:
+        """Queue a chunk for the speaker thread, tracked for wait_playback_done."""
+        self._playback_pending += 1
+        self._playback_idle.clear()
+        await self.speaker_queue.put(chunk)
+
+    def chunk_played(self) -> None:
+        """A queued chunk finished playing, was cut off, or was dropped.
+
+        Must run on the event loop (the speaker thread uses call_soon_threadsafe).
+        """
+        self._playback_pending = max(0, self._playback_pending - 1)
+        if self._playback_pending == 0:
+            self._playback_idle.set()
+
+    async def wait_playback_done(self) -> None:
+        await self._playback_idle.wait()
+
     def _handle_barge_in(self) -> None:
         print("Barge-in detected — stopping playback.")
+        if self.on_barge_in is not None:
+            self.on_barge_in(self.state)
         self.interrupt_speaker.set()
         if self.current_task and not self.current_task.done():
             self.current_task.cancel()
@@ -316,6 +452,7 @@ class PipelineOrchestrator:
                 self.speaker_queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
+            self.chunk_played()
 
     async def _process_utterance(self, audio: np.ndarray,
                                  transcript: str | None = None,
@@ -324,12 +461,26 @@ class PipelineOrchestrator:
             self.interrupt_speaker.clear()
             t0 = time.monotonic()
 
+            stt_confidence: float | None = None
             if transcript is None:
                 denoised = await asyncio.to_thread(self.denoiser.process, audio)
-                transcript = await asyncio.to_thread(self._locked_transcribe, denoised)
+                if self.turn_handler is not None and hasattr(self.stt, "transcribe_scored"):
+                    scored = await asyncio.to_thread(self._locked_transcribe_scored, denoised)
+                    transcript, stt_confidence = scored.text, scored.mean_logprob
+                else:
+                    transcript = await asyncio.to_thread(self._locked_transcribe, denoised)
                 stt_ms = 1000 * (time.monotonic() - t0)
             t1 = time.monotonic()
             print(f"  [STT {stt_ms:.0f}ms] You said: \"{transcript}\"")
+
+            if self.turn_handler is not None:
+                await self.turn_handler(transcript, stt_ms, stt_confidence)
+                # A handler that finished without choosing a state (or left
+                # one of the busy states behind) must not strand the loop.
+                if self.state in (PipelineState.THINKING, PipelineState.SPEAKING,
+                                  PipelineState.WAITING):
+                    self.state = PipelineState.IDLE
+                return
 
             if not transcript.strip():
                 self.state = PipelineState.IDLE
@@ -358,10 +509,12 @@ class PipelineOrchestrator:
                     first_audio_timed["done"] = True
                     t3 = time.monotonic()
                     print(f"  [TTS TTFA {1000 * (t3 - t_llm_start):.0f}ms]")
+                    self._barge_speech_ms = 0
                     self.state = PipelineState.SPEAKING
                 polished = self.tts_postprocessor.process(audio_chunk)
-                await self.speaker_queue.put(polished)
+                await self.enqueue_audio(polished)
 
+            self._barge_speech_ms = 0
             self.state = PipelineState.IDLE
 
         except asyncio.CancelledError:
@@ -371,7 +524,8 @@ class PipelineOrchestrator:
             # reset to IDLE if that hasn't happened — otherwise this clobbers
             # the just-entered LISTENING state and silently drops the start
             # of whatever the user said right after interrupting.
-            if self.state in (PipelineState.THINKING, PipelineState.SPEAKING):
+            if self.state in (PipelineState.THINKING, PipelineState.SPEAKING,
+                              PipelineState.WAITING):
                 self.state = PipelineState.IDLE
             raise
         except Exception as exc:

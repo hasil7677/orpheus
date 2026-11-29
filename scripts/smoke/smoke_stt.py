@@ -1,4 +1,4 @@
-"""Smoke test: Moonshine ONNX loads on GPU and transcribes audio.
+"""Smoke test: Moonshine ONNX loads (CPU) and transcribes audio.
 
 Generates its own test clip via Kokoro TTS (no external fixture needed),
 then feeds it through Moonshine and checks the transcript is sane.

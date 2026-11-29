@@ -1,0 +1,13 @@
+{
+  "trace_id": "api_down",
+  "created": "2026-11-11T09:09:11.363871+00:00",
+  "claim_number": "CLM-4829173",
+  "asked": [
+    "claim_status"
+  ],
+  "reason": "tool_failure",
+  "transcript": "benchmarks/results/2026-11-11-call-traces/api_down/api_down.jsonl",
+  "turns": 9,
+  "slot_attempts": 0,
+  "barge_ins": 0
+}

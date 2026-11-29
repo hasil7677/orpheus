@@ -1,0 +1,11 @@
+{
+  "trace_id": "mumbled_twice",
+  "created": "2026-11-10T12:11:41.201849+00:00",
+  "claim_number": null,
+  "asked": [],
+  "reason": "slot_failed",
+  "transcript": "benchmarks/results/2026-11-10-call-traces/mumbled_twice/mumbled_twice.jsonl",
+  "turns": 7,
+  "slot_attempts": 2,
+  "barge_ins": 0
+}
