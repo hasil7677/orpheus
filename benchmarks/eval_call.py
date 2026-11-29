@@ -337,17 +337,14 @@ async def caller(orch, ctrl, mic: Mic, scn: Scenario, phone: bool) -> None:
             await asyncio.sleep(0.03)
         if turn.mode != "barge_in":
             await commit_caller_utterance(orch)
-        if (
-            otp_clip is not None
-            and turn.clip == otp_clip
-            and not ctrl.done.is_set()
-            and ctrl.flow.state is CallState.VERIFY
-        ):
-            # Wait for the OTP reprompt to finish before re-saying the code.
-            # commit no longer awaits the agent task (barge_in needs overlap).
+        if otp_clip is not None and turn.clip == otp_clip and not ctrl.done.is_set():
+            # commit no longer awaits the agent task (barge_in needs overlap), so
+            # flow.state is still VERIFY while the agent processes this OTP.
+            # Let the agent's reply finish before judging whether it verified.
             if not await agent_quiet(orch, ctrl):
                 return
-            continue  # re-say the code after a failed attempt
+            if ctrl.flow.state is CallState.VERIFY and not ctrl.done.is_set():
+                continue  # re-say the code after a failed attempt
         i += 1
     # Script exhausted: stay silent until the call ends (or the scenario times out).
 
