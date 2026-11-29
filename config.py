@@ -181,7 +181,7 @@ class CallConfig(BaseModel):
         description="Mock OTP code (000000). Not delivered to a phone; not real identity verification.",
     )
     otp_max_attempts: int = Field(
-        default=4,
+        default=3,
         description=(
             "Wrong or empty codes before escalation. Exact 6-digit match still "
             "required; under babble Moonshine often returns a wrong-length run "
